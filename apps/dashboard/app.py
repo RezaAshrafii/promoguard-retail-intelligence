@@ -911,25 +911,76 @@ def main() -> None:
         if events.empty:
             st.warning("هیچ دوره پروموشنی در پنل پیدا نشد.")
             return
-        representative = _representative_event(panel)
+        try:
+            representative = _representative_event(panel)
+        except ValueError:
+            representative = None
+        selectable_keys = []
+        for event in events.itertuples(index=False):
+            history = panel[
+                panel["store_id"].astype(str).eq(str(event.store_id))
+                & panel["upc"].astype(str).eq(str(event.upc))
+                & (pd.to_datetime(panel["week_end_date"]) < pd.Timestamp(event.start_date))
+                & pd.to_numeric(panel["promotion_flag"], errors="coerce").eq(0)
+            ]
+            if not history.empty:
+                selectable_keys.append(event.event_key)
     except ValueError as error:
         st.error(str(error))
         return
 
+    if not selectable_keys:
+        st.warning("رویداد پروموشن پیدا شد، اما هیچ‌کدام سابقهٔ فروش قبل از رویداد ندارند.")
+        return
+    if representative is None:
+        st.info("رویداد نماینده با سابقهٔ کامل پیدا نشد؛ می‌توانید رویدادی را با سابقهٔ قبلی انتخاب کنید. کمبود سابقه در گزارش هشدار داده می‌شود.")
+
     st.subheader("انتخاب پروموشن")
-    eligible_start = pd.Timestamp(representative["start_date"])
-    default_matches = events.index[
-        events["store_id"].eq(representative["store_id"])
-        & events["upc"].eq(representative["upc"])
-        & events["start_date"].eq(eligible_start)
-    ]
-    default_index = int(default_matches[0]) if len(default_matches) else 0
-    visible_events = events.head(500).copy()
-    if default_index not in visible_events.index:
-        visible_events = pd.concat([events.loc[[default_index]], visible_events]).drop_duplicates(
-            "audit_id"
-        )
+    event_filter_store_col, event_filter_upc_col = st.columns(2)
+    store_filter = event_filter_store_col.text_input("فیلتر شناسه فروشگاه", key="event_store_filter")
+    upc_filter = event_filter_upc_col.text_input("فیلتر شناسه کالا", key="event_upc_filter")
+    filtered_events = events.copy()
+    if store_filter.strip():
+        filtered_events = filtered_events[
+            filtered_events["store_id"].astype(str).str.contains(store_filter.strip(), regex=False)
+        ]
+    if upc_filter.strip():
+        filtered_events = filtered_events[
+            filtered_events["upc"].astype(str).str.contains(upc_filter.strip(), regex=False)
+        ]
+    if filtered_events.empty:
+        st.warning("با این فیلتر رویدادی پیدا نشد.")
+        return
+    page_size = 100
+    page_count = max(1, (len(filtered_events) + page_size - 1) // page_size)
+    page_number = int(
+        st.number_input("صفحهٔ رویدادها", min_value=1, max_value=page_count, value=1, step=1)
+    )
+    page_start = (page_number - 1) * page_size
+    visible_events = filtered_events.iloc[page_start : page_start + page_size].copy()
+    if representative is not None:
+        representative_match = filtered_events.index[
+            filtered_events["event_key"].eq(representative["event_key"])
+        ]
+        if len(representative_match) and representative_match[0] not in visible_events.index:
+            visible_events = pd.concat([events.loc[[representative_match[0]]], visible_events]).drop_duplicates(
+                "event_key"
+            )
     event_records = visible_events.to_dict(orient="records")
+    default_key = (
+        representative["event_key"]
+        if representative is not None and any(
+            event["event_key"] == representative["event_key"] for event in event_records
+        )
+        else next(
+            (
+                event["event_key"]
+                for event in event_records
+                if event["event_key"] in selectable_keys
+            ),
+            event_records[0]["event_key"],
+        )
+    )
     selected = st.selectbox(
         "رویداد",
         event_records,
@@ -937,7 +988,7 @@ def main() -> None:
             (
                 index
                 for index, event in enumerate(event_records)
-                if event["audit_id"] == representative["audit_id"]
+                if event["event_key"] == default_key
             ),
             0,
         ),

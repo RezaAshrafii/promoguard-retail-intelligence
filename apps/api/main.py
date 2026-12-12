@@ -512,8 +512,73 @@ def get_dataset(dataset_id: str) -> dict[str, object]:
     return {key: value for key, value in record.items() if key != "path"}
 
 
+def _promotion_listing(
+    panel: pd.DataFrame,
+    *,
+    limit: int,
+    offset: int,
+    store_id: str | None = None,
+    upc: str | None = None,
+) -> dict[str, object]:
+    episodes = detect_promotion_episodes(panel)
+    filtered = episodes
+    if store_id is not None:
+        filtered = filtered[filtered["store_id"].eq(store_id)]
+    if upc is not None:
+        filtered = filtered[filtered["upc"].eq(upc)]
+    filtered = filtered.sort_values(["start_date", "store_id", "upc"], kind="stable")
+    try:
+        representative = select_representative_event(panel)
+        representative_key = str(representative["event_key"])
+    except ValueError:
+        representative = None
+        representative_key = None
+
+    def serialize(row: pd.Series, *, is_representative: bool = False) -> dict[str, object]:
+        history = panel[
+            panel["store_id"].astype(str).eq(str(row["store_id"]))
+            & panel["upc"].astype(str).eq(str(row["upc"]))
+            & (pd.to_datetime(panel["week_end_date"]) < pd.Timestamp(row["start_date"]))
+            & pd.to_numeric(panel["promotion_flag"], errors="coerce").eq(0)
+        ]
+        return {
+            **row.to_dict(),
+            "has_pre_promotion_history": not history.empty,
+            "is_representative": is_representative,
+        }
+
+    page = filtered.iloc[offset : offset + limit]
+    records = [
+        serialize(row, is_representative=str(row["event_key"]) == representative_key)
+        for _, row in page.iterrows()
+    ]
+    representative_record = None
+    if representative is not None:
+        representative_row = episodes.loc[
+            episodes["event_key"].eq(representative_key)
+        ].iloc[0]
+        representative_record = serialize(representative_row, is_representative=True)
+    total = len(filtered)
+    return {
+        "count": total,
+        "returned": len(records),
+        "offset": offset,
+        "limit": limit,
+        "has_more": offset + len(records) < total,
+        "representative_event_key": representative_key,
+        "representative_event": representative_record,
+        "events": records,
+    }
+
+
 @app.get("/v1/datasets/{dataset_id}/promotions", response_model=PromotionListResponse)
-def list_dataset_promotions(dataset_id: str) -> dict[str, object]:
+def list_dataset_promotions(
+    dataset_id: str,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    store_id: str | None = None,
+    upc: str | None = None,
+) -> dict[str, object]:
     """List selectable promotion events for an uploaded, quality-approved dataset."""
     record = _dataset_record(dataset_id)
     if record is None:
@@ -521,12 +586,9 @@ def list_dataset_promotions(dataset_id: str) -> dict[str, object]:
     if record["status"] != "ready":
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="dataset برای انتخاب رویداد آماده نیست.")
     panel = _load_valid_panel(str(record["path"]))
-    episodes = detect_promotion_episodes(panel)
-    return {
-        "count": len(episodes),
-        "returned": len(episodes),
-        "events": episodes.to_dict(orient="records"),
-    }
+    return _promotion_listing(
+        panel, limit=limit, offset=offset, store_id=store_id, upc=upc
+    )
 
 
 @app.post("/v1/panels/validate", response_model=PanelQualityResponse)
@@ -546,13 +608,13 @@ async def validate_panel_upload(
 @app.post("/v1/promotions", response_model=PromotionListResponse)
 def list_promotions(request: PromotionListRequest) -> dict[str, object]:
     panel = _load_valid_panel(request.input_path)
-    episodes = detect_promotion_episodes(panel)
-    selected = episodes.head(request.limit)
-    return {
-        "count": len(episodes),
-        "returned": len(selected),
-        "events": selected.to_dict(orient="records"),
-    }
+    return _promotion_listing(
+        panel,
+        limit=request.limit,
+        offset=request.offset,
+        store_id=request.store_id,
+        upc=request.upc,
+    )
 
 
 @app.post("/v1/audits", response_model=PromotionAuditResult)

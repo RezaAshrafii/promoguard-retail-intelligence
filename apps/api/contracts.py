@@ -22,6 +22,9 @@ class PromotionListRequest(DatasetPathRequest):
     """Request a bounded list of detected promotion episodes."""
 
     limit: int = Field(default=100, ge=1, le=500)
+    offset: int = Field(default=0, ge=0)
+    store_id: str | None = None
+    upc: str | None = None
 
 
 class AuditRequest(DatasetPathRequest):
@@ -76,16 +79,24 @@ class PanelQualityResponse(BaseModel):
 
 class PromotionEpisodeResponse(BaseModel):
     audit_id: str
+    event_key: str
     store_id: str
     upc: str
     start_date: date
     end_date: date
     duration_weeks: int
+    has_pre_promotion_history: bool
+    is_representative: bool
 
 
 class PromotionListResponse(BaseModel):
     count: int
     returned: int
+    offset: int
+    limit: int
+    has_more: bool
+    representative_event_key: str | None
+    representative_event: PromotionEpisodeResponse | None
     events: list[PromotionEpisodeResponse]
 
 

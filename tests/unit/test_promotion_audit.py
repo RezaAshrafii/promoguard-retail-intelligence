@@ -87,6 +87,21 @@ def test_consecutive_promotion_weeks_form_one_episode() -> None:
     assert episodes.iloc[0]["start_date"] == pd.Timestamp("2024-03-31")
 
 
+def test_event_key_does_not_collide_when_identifiers_contain_hyphens() -> None:
+    weeks = pd.date_range("2024-01-07", periods=3, freq="7D")
+    panel = pd.DataFrame(
+        [
+            (week, store, upc, 10, int(week == weeks[1]))
+            for store, upc in (("A-B", "C"), ("A", "B-C"))
+            for week in weeks
+        ],
+        columns=["week_end_date", "store_id", "upc", "units", "promotion_flag"],
+    )
+    events = detect_promotion_episodes(panel)
+    assert events["audit_id"].nunique() == 1
+    assert events["event_key"].nunique() == 2
+
+
 def test_positive_interval_is_only_a_candidate_for_controlled_test() -> None:
     result = run_audit(audit_fixture(), contribution=contribution_assumption())
     difference = result.estimated_units_difference_vs_baseline

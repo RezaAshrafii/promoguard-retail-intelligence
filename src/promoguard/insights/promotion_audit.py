@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from enum import StrEnum
 from typing import Any, Literal
@@ -236,7 +237,10 @@ def detect_promotion_episodes(panel: pd.DataFrame) -> pd.DataFrame:
     promoted = prepared[prepared["promotion_flag"].eq(1)].copy()
     if promoted.empty:
         return pd.DataFrame(
-            columns=["audit_id", "store_id", "upc", "start_date", "end_date", "duration_weeks"]
+            columns=[
+                "audit_id", "event_key", "store_id", "upc", "start_date", "end_date",
+                "duration_weeks",
+            ]
         )
     previous_date = promoted.groupby(GROUP_COLUMNS)["week_end_date"].shift(1)
     starts_episode = previous_date.isna() | (promoted["week_end_date"] - previous_date).dt.days.ne(7)
@@ -255,8 +259,19 @@ def detect_promotion_episodes(panel: pd.DataFrame) -> pd.DataFrame:
     episodes["audit_id"] = episodes.apply(
         lambda row: f"{row.store_id}-{row.upc}-{row.start_date.date().isoformat()}", axis=1
     )
+    episodes["event_key"] = episodes.apply(
+        lambda row: json.dumps(
+            [str(row.store_id), str(row.upc), row.start_date.date().isoformat()],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ),
+        axis=1,
+    )
     return episodes[
-        ["audit_id", "store_id", "upc", "start_date", "end_date", "duration_weeks"]
+        [
+            "audit_id", "event_key", "store_id", "upc", "start_date", "end_date",
+            "duration_weeks",
+        ]
     ].sort_values(["start_date", "store_id", "upc"]).reset_index(drop=True)
 
 

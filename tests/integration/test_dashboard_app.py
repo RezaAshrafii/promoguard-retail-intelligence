@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pandas as pd
 from streamlit.testing.v1 import AppTest
 
 from apps.dashboard.app import _load_uploaded_panel
@@ -39,3 +40,23 @@ def test_partner_readiness_path_renders_without_uncaught_exception() -> None:
     assert not app.exception
     assert any(uploader.label == "فایل CSV شریک را انتخاب کنید" for uploader in app.file_uploader)
     assert any("آپلود فایل" in markdown.value for markdown in app.markdown)
+
+
+def test_manual_audit_remains_available_without_a_representative_event() -> None:
+    weeks = pd.date_range("2024-01-07", periods=30, freq="7D")
+    panel = pd.DataFrame(
+        {
+            "week_end_date": weeks,
+            "store_id": "1",
+            "upc": "10",
+            "units": [10] * 20 + [20, 20] + [10] * 8,
+            "promotion_flag": [0] * 20 + [1, 1] + [0] * 8,
+        }
+    )
+    app = AppTest.from_file(str(APP_PATH), default_timeout=60).run()
+    app.session_state["panel"] = panel
+    app.radio[0].set_value("تحلیل دستی").run()
+
+    assert not app.exception
+    assert any("رویداد نماینده با سابقهٔ کامل پیدا نشد" in item.value for item in app.info)
+    assert any(item.label == "رویداد" for item in app.selectbox)

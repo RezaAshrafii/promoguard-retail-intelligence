@@ -234,6 +234,62 @@ def test_csv_upload_preserves_leading_zero_store_ids(client: TestClient) -> None
     assert response.json()["series"] == 2
 
 
+def test_promotion_listing_pages_stably_and_uses_collision_free_event_keys(
+    client: TestClient, tmp_path: Path
+) -> None:
+    weeks = pd.date_range("2023-01-01", periods=70, freq="7D")
+    rows = []
+    for store, upc in (("A-B", "C"), ("A", "B-C")):
+        for index, week in enumerate(weeks):
+            rows.append(
+                {
+                    "week_end_date": week,
+                    "store_id": store,
+                    "upc": upc,
+                    "units": 20,
+                    "promotion_flag": int(index in {55, 56}),
+                }
+            )
+    path = tmp_path / "collision-panel.csv"
+    pd.DataFrame(rows).to_csv(path, index=False)
+    first = client.post(
+        "/v1/promotions",
+        json={"input_path": str(path), "limit": 1, "offset": 0},
+    ).json()
+    second = client.post(
+        "/v1/promotions",
+        json={"input_path": str(path), "limit": 1, "offset": 1},
+    ).json()
+    assert first["count"] == 2
+    assert first["returned"] == second["returned"] == 1
+    assert first["has_more"] is True
+    assert second["has_more"] is False
+    assert first["events"][0]["audit_id"] == second["events"][0]["audit_id"]
+    assert first["events"][0]["event_key"] != second["events"][0]["event_key"]
+    assert first["representative_event_key"] == first["representative_event"]["event_key"]
+
+
+def test_promotion_listing_chooses_later_eligible_representative_but_keeps_first_page(
+    client: TestClient, tmp_path: Path
+) -> None:
+    weeks = pd.date_range("2023-01-01", periods=70, freq="7D")
+    rows = []
+    for index, week in enumerate(weeks):
+        rows.append({"week_end_date": week, "store_id": "1", "upc": "first", "units": 5,
+                     "promotion_flag": int(index == 0)})
+        rows.append({"week_end_date": week, "store_id": "1", "upc": "later", "units": 5,
+                     "promotion_flag": int(index in {55, 56})})
+    path = tmp_path / "representative-panel.csv"
+    pd.DataFrame(rows).to_csv(path, index=False)
+    listing = client.post(
+        "/v1/promotions", json={"input_path": str(path), "limit": 1}
+    ).json()
+    assert listing["events"][0]["upc"] == "first"
+    assert listing["events"][0]["has_pre_promotion_history"] is False
+    assert listing["representative_event"]["upc"] == "later"
+    assert listing["representative_event"]["is_representative"] is True
+
+
 def test_upload_rejects_non_finite_units_without_serialization_failure(
     client: TestClient,
 ) -> None:

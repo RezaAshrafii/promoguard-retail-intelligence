@@ -17,7 +17,7 @@ import {
 type Warning = { code: string; severity: string; message: string };
 type TrendPoint = { week_end_date: string; units: number; promotion_flag: number };
 type WindowSummary = { requested_weeks: number; observed_weeks: number; total_units: number; mean_units: number | null; promotion_weeks: number };
-type PromotionEvent = { audit_id: string; store_id: string; upc: string; start_date: string; end_date: string; duration_weeks: number };
+type PromotionEvent = { audit_id: string; event_key: string; store_id: string; upc: string; start_date: string; end_date: string; duration_weeks: number; has_pre_promotion_history: boolean; is_representative: boolean };
 type DecisionOption = { action: "repeat" | "modify" | "more_testing" | "deprioritize"; label: string; availability: string; explanation: string };
 type DecisionSupport = { recommended_action: DecisionOption["action"]; label: string; explanation: string; evidence_basis: string; options: DecisionOption[]; limitation: string };
 type ReportRecord = { report_id: string; dataset_id: string; status: string; progress: number; analysis_type?: string; result?: Summary; error?: string; created_at?: string };
@@ -122,6 +122,10 @@ export default function Home() {
   const [datasetId, setDatasetId] = useState<string | null>(null);
   const [events, setEvents] = useState<PromotionEvent[]>([]);
   const [selectedEventKey, setSelectedEventKey] = useState("");
+  const [eventsOffset, setEventsOffset] = useState(0);
+  const [eventsCount, setEventsCount] = useState(0);
+  const [eventsHasMore, setEventsHasMore] = useState(false);
+  const [representativeEvent, setRepresentativeEvent] = useState<PromotionEvent | null>(null);
   const [progress, setProgress] = useState(0);
   const [reportId, setReportId] = useState<string | null>(null);
   const [active, setActive] = useState("overview");
@@ -172,16 +176,29 @@ export default function Home() {
 
   function resetDataset() {
     setDatasetId(null); setEvents([]); setSelectedFile(null); setSummary(null);
+    setEventsOffset(0); setEventsCount(0); setEventsHasMore(false); setRepresentativeEvent(null);
     setReportId(null); setReportStatus(null); setError(null); setActive("overview");
     window.history.replaceState(null, "", window.location.pathname);
   }
 
-  async function loadPromotionsForDataset(id: string) {
-    const payload = await apiJson(`/v1/datasets/${id}/promotions`);
+  async function loadPromotionsForDataset(id: string, offset = 0) {
+    const payload = await apiJson(`/v1/datasets/${id}/promotions?limit=100&offset=${offset}`);
     const nextEvents = payload.events as PromotionEvent[];
+    const representative = payload.representative_event as PromotionEvent | null;
+    if (offset === 0 && representative && !nextEvents.some((item) => item.event_key === representative.event_key)) {
+      nextEvents.push(representative);
+    }
     setEvents(nextEvents);
-    setSelectedEventKey(nextEvents[0]?.audit_id ?? "");
-    if (nextEvents.length === 0) setError("در فایل، رویداد پروموشن قابل انتخاب پیدا نشد.");
+    setEventsOffset(offset);
+    setEventsCount(payload.count as number);
+    setEventsHasMore(payload.has_more as boolean);
+    setRepresentativeEvent(representative);
+    const defaultEvent = offset === 0
+      ? (representative ?? nextEvents.find((item) => item.has_pre_promotion_history))
+      : nextEvents.find((item) => item.has_pre_promotion_history);
+    setSelectedEventKey(defaultEvent?.event_key ?? "");
+    if ((payload.count as number) === 0) setError("در فایل، رویداد پروموشن پیدا نشد.");
+    else if (!defaultEvent) setError("رویداد پیدا شد، اما هیچ‌کدام سابقهٔ فروش قبل از پروموشن ندارند.");
   }
 
   async function prepareDataset() {
@@ -217,7 +234,8 @@ export default function Home() {
 
   async function createSelectedReport() {
     if (!datasetId || !selectedEventKey) return;
-    const selected = events.find((event) => event.audit_id === selectedEventKey);
+    const selected = events.find((event) => event.event_key === selectedEventKey)
+      ?? (representativeEvent?.event_key === selectedEventKey ? representativeEvent : null);
     if (!selected) return;
     const { store_id, upc, start_date } = selected;
     setLoading(true);
@@ -293,7 +311,11 @@ export default function Home() {
           <h2>{datasetId ? "انتخاب رویداد پروموشن" : "شروع بررسی داده"}</h2>
           <p>فایل فروش هفتگی را بررسی کنید و سپس رویداد موردنظر را انتخاب کنید.</p>
           {!datasetId && <><label className="file-picker"><input type="file" accept=".csv,text/csv" onChange={(event) => setSelectedFile(event.target.files?.[0] ?? null)} /><span>{selectedFile ? selectedFile.name : "انتخاب فایل CSV"}</span></label><button className="primary upload-action" disabled={!selectedFile} onClick={() => void prepareDataset()}>بارگذاری و شناسایی رویدادها</button></>}
-          {datasetId && events.length > 0 && <><label className="event-picker">رویداد<select value={selectedEventKey} onChange={(event) => setSelectedEventKey(event.target.value)}>{events.map((item) => <option key={item.audit_id} value={item.audit_id}>فروشگاه {item.store_id} · کالا {item.upc} · {item.start_date} تا {item.end_date}</option>)}</select></label><button className="primary upload-action" disabled={!selectedEventKey} onClick={() => void createSelectedReport()}>ساخت گزارش این رویداد</button></>}
+          {datasetId && eventsCount > 0 && <>
+            <label className="event-picker">رویداد<select value={selectedEventKey} onChange={(event) => setSelectedEventKey(event.target.value)}>{events.map((item) => <option key={item.event_key} value={item.event_key} disabled={!item.has_pre_promotion_history}>فروشگاه {item.store_id} · کالا {item.upc} · {item.start_date} تا {item.end_date}{item.is_representative ? " · رویداد پیشنهادی" : ""}{!item.has_pre_promotion_history ? " · بدون سابقهٔ قبل از رویداد" : ""}</option>)}</select></label>
+            <div className="event-pagination"><button className="secondary" disabled={eventsOffset === 0 || loading} onClick={() => void loadPromotionsForDataset(datasetId, Math.max(0, eventsOffset - 100)).catch((caught) => setError(caught instanceof Error ? caught.message : "فهرست رویدادها بارگذاری نشد."))}>صفحهٔ قبل</button><span>{faNumber(eventsOffset + 1)}–{faNumber(Math.min(eventsOffset + 100, eventsCount))} از {faNumber(eventsCount)}</span><button className="secondary" disabled={!eventsHasMore || loading} onClick={() => void loadPromotionsForDataset(datasetId, eventsOffset + 100).catch((caught) => setError(caught instanceof Error ? caught.message : "فهرست رویدادها بارگذاری نشد."))}>صفحهٔ بعد</button></div>
+            <button className="primary upload-action" disabled={!selectedEventKey} onClick={() => void createSelectedReport()}>ساخت گزارش این رویداد</button>
+          </>}
           <small>فایل از نظر تاریخ، فروش، تکرار ردیف و وضعیت پروموشن کنترل می‌شود.</small>
         </section>}
 
