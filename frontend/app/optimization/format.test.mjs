@@ -14,5 +14,8 @@ test("formats exponent notation and shifts a decimal exactly for percentages", (
 test("rounds decimal strings and avoids negative zero", () => {
   assert.equal(formatPersianDecimal("999.999"), "۱٬۰۰۰٫۰۰");
   assert.equal(formatPersianDecimal("-0.004"), "۰٫۰۰");
+  assert.equal(formatPersianDecimal("1.005"), "۱٫۰۱");
+  assert.equal(formatPersianDecimal("-1.005"), "−۱٫۰۱");
+  assert.equal(formatPersianDecimal("1.005000000001"), "۱٫۰۱");
   assert.equal(formatPersianDecimal("not-a-number"), "—");
 });

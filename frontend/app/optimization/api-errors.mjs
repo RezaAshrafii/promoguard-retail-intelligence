@@ -20,6 +20,8 @@ const fieldLabels = {
   fixed_trade_spend: "هزینهٔ ثابت کمپین",
   variable_trade_spend_per_unit: "هزینهٔ متغیر هر واحد",
   available_inventory_units: "موجودی در دسترس",
+  inventory_unit: "واحد موجودی",
+  demand_unit: "واحد تقاضا",
   baseline_demand_units: "تقاضای مبنا",
   projected_demand_units: "تقاضای برآوردی",
   lower: "حد پایین",

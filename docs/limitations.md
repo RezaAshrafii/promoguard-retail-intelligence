@@ -21,6 +21,11 @@
 - Phase 8.1 validates real promotion-economics inputs and screens constraints only. `eligible` does
   not mean profitable, causal, optimal, or approved; scenario ranking and portfolio optimization
   remain unimplemented, and the public demo has no partner economics data.
+- Scenario demand is retained as `Decimal` with at most 12 fractional places and 28 total digits.
+  This is a representation limit, not a forecast-precision claim. Inventory and demand units must
+  be declared and match after trimming and case folding; no unit conversion is inferred. Displayed
+  financial amounts use half-up rounding, while decision comparisons use unrounded values. Older
+  unsaved local request JSON must be rebuilt to include both unit labels.
 - Manager-scenario PDF export repeats the deterministic comparison from the submitted request and
   includes user-entered source references, but the export is not persisted, has no stable share link
   or report ID, and does not verify source documents or approver identity.

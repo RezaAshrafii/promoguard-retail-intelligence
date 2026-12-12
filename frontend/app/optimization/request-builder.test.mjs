@@ -8,7 +8,7 @@ function completeForm() {
     maximum_discount_rate: "0.2", inventory_reserve_units: "20", scenario_id: "campaign-1", store_id: "store-1", sku_id: "sku-1",
     start_date: "2026-10-01", end_date: "2026-10-07", scenario_currency: "irr", regular_unit_price: "100000.123456789012345678",
     promotion_unit_price: "90000", unit_cost: "70000", supplier_funding_per_unit: "5000", fixed_trade_spend: "100000",
-    variable_trade_spend_per_unit: "1000", available_inventory_units: "200", baseline_demand_units: "80",
+    variable_trade_spend_per_unit: "1000", available_inventory_units: "200", inventory_unit: "عدد", baseline_demand_units: "80", demand_unit: "عدد",
     demand_lower: "90", demand_point: "100", demand_upper: "120", policy_minimum_incremental_profit: "500000",
     policy_currency: "irr", policy_reference: "meeting-1", policy_approved_by: "sales-manager", policy_as_of_date: "2026-10-11",
   };
@@ -34,8 +34,23 @@ test("builds one evidenced request with no invented values and safe execution fl
   assert.equal(parsed.optimization.scenarios[0].evidence.length, 9);
   assert.equal(parsed.optimization.scenarios[0].regular_unit_price, "100000.123456789012345678");
   assert.equal(parsed.optimization.scenarios[0].available_inventory_units, 200);
+  assert.equal(parsed.optimization.scenarios[0].inventory_unit, "عدد");
+  assert.equal(parsed.optimization.scenarios[0].demand_unit, "عدد");
   assert.equal(parsed.optimization.human_approval_required, true);
   assert.equal(parsed.optimization.automatic_execution_allowed, false);
+});
+
+test("preserves demand decimals as strings instead of passing through JavaScript numbers", () => {
+  const form = completeForm();
+  form.baseline_demand_units = "80.000000000001";
+  form.demand_lower = "90.000000000001";
+  form.demand_point = "100.000000000001";
+  form.demand_upper = "120.000000000001";
+  const result = buildScenarioRequest(form);
+  assert.equal(result.ok, true);
+  const scenario = JSON.parse(result.json).optimization.scenarios[0];
+  assert.equal(scenario.baseline_demand_units, "80.000000000001");
+  assert.equal(scenario.projected_demand_units.upper, "120.000000000001");
 });
 
 test("keeps an empty form empty and returns missing-field guidance", () => {

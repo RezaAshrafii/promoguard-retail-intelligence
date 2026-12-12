@@ -111,13 +111,11 @@ def calculate_conditional_economics(
         + scenario.supplier_funding_per_unit
         - scenario.variable_trade_spend_per_unit
     )
-    baseline_profit = (
-        Decimal(str(scenario.baseline_demand_units)) * baseline_unit_contribution
-    )
+    baseline_profit = scenario.baseline_demand_units * baseline_unit_contribution
     promoted_point, promoted_lower, promoted_upper = _interval_product(
-        Decimal(str(scenario.projected_demand_units.lower)),
-        Decimal(str(scenario.projected_demand_units.point)),
-        Decimal(str(scenario.projected_demand_units.upper)),
+        scenario.projected_demand_units.lower,
+        scenario.projected_demand_units.point,
+        scenario.projected_demand_units.upper,
         promoted_unit_contribution,
     )
     promoted = MonetaryInterval.from_values(
@@ -154,13 +152,11 @@ def build_economic_sensitivity(scenario: PromotionScenario) -> EconomicSensitivi
         + scenario.supplier_funding_per_unit
         - scenario.variable_trade_spend_per_unit
     )
-    baseline_profit = (
-        Decimal(str(scenario.baseline_demand_units)) * baseline_unit_contribution
-    )
+    baseline_profit = scenario.baseline_demand_units * baseline_unit_contribution
     demand_values = (
-        ("downside", Decimal(str(scenario.projected_demand_units.lower))),
-        ("expected", Decimal(str(scenario.projected_demand_units.point))),
-        ("upside", Decimal(str(scenario.projected_demand_units.upper))),
+        ("downside", scenario.projected_demand_units.lower),
+        ("expected", scenario.projected_demand_units.point),
+        ("upside", scenario.projected_demand_units.upper),
     )
     cases = tuple(
         SensitivityCase(

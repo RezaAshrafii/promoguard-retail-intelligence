@@ -60,9 +60,11 @@ class ProjectionInterval(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    point: float = Field(ge=0, allow_inf_nan=False)
-    lower: float = Field(ge=0, allow_inf_nan=False)
-    upper: float = Field(ge=0, allow_inf_nan=False)
+    # Demand keeps the exact decimal spelling supplied by the caller. The scale is a
+    # transport guard, not a claim about physical units; the pilot must declare its unit.
+    point: Decimal = Field(ge=0, max_digits=28, decimal_places=12)
+    lower: Decimal = Field(ge=0, max_digits=28, decimal_places=12)
+    upper: Decimal = Field(ge=0, max_digits=28, decimal_places=12)
 
     @model_validator(mode="after")
     def validate_order(self) -> ProjectionInterval:
@@ -89,7 +91,9 @@ class PromotionScenario(BaseModel):
     fixed_trade_spend: Decimal = Field(ge=0, allow_inf_nan=False)
     variable_trade_spend_per_unit: Decimal = Field(ge=0, allow_inf_nan=False)
     available_inventory_units: StrictInt = Field(ge=0)
-    baseline_demand_units: float = Field(ge=0, allow_inf_nan=False)
+    inventory_unit: str = Field(min_length=1, max_length=40)
+    baseline_demand_units: Decimal = Field(ge=0, max_digits=28, decimal_places=12)
+    demand_unit: str = Field(min_length=1, max_length=40)
     projected_demand_units: ProjectionInterval
     evidence: list[EconomicsEvidence] = Field(min_length=1, max_length=9)
 
@@ -101,6 +105,14 @@ class PromotionScenario(BaseModel):
             raise ValueError("scenario identifiers must not be blank")
         return normalized
 
+    @field_validator("inventory_unit", "demand_unit")
+    @classmethod
+    def normalize_quantity_unit(cls, value: str) -> str:
+        normalized = value.strip().casefold()
+        if not normalized:
+            raise ValueError("quantity unit must not be blank")
+        return normalized
+
     @field_validator("currency", mode="before")
     @classmethod
     def normalize_currency(cls, value: object) -> object:
@@ -110,6 +122,8 @@ class PromotionScenario(BaseModel):
     def validate_structure_and_evidence(self) -> PromotionScenario:
         if self.end_date < self.start_date:
             raise ValueError("end_date must not be before start_date")
+        if self.inventory_unit != self.demand_unit:
+            raise ValueError("inventory and demand units must match")
         evidence_fields = [item.field_name for item in self.evidence]
         if len(evidence_fields) != len(set(evidence_fields)):
             raise ValueError("each economics field must have exactly one evidence record")

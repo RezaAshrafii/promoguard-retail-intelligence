@@ -38,6 +38,8 @@ const identifierFields = [
   "end_date",
   "inventory_reserve_units",
   "available_inventory_units",
+  "inventory_unit",
+  "demand_unit",
   "policy_currency",
   "policy_reference",
   "policy_approved_by",
@@ -125,7 +127,9 @@ export function buildScenarioRequest(form) {
         fixed_trade_spend: value("fixed_trade_spend"),
         variable_trade_spend_per_unit: value("variable_trade_spend_per_unit"),
         available_inventory_units: inventory,
+        inventory_unit: value("inventory_unit"),
         baseline_demand_units: value("baseline_demand_units"),
+        demand_unit: value("demand_unit"),
         projected_demand_units: {
           lower: value("demand_lower"),
           point: value("demand_point"),

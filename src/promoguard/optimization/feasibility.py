@@ -88,7 +88,7 @@ def _assess_one(request: OptimizationInput, scenario: PromotionScenario) -> Scen
     )
     projected_trade_spend = scenario.fixed_trade_spend + (
         scenario.variable_trade_spend_per_unit
-        * Decimal(str(scenario.projected_demand_units.upper))
+        * scenario.projected_demand_units.upper
     )
     sellable_inventory = max(
         scenario.available_inventory_units - request.inventory_reserve_units, 0

@@ -25,7 +25,7 @@ const errorLabels: Record<string, string> = {
   total_trade_spend_budget: "سقف هزینهٔ کمپین", minimum_unit_contribution: "حداقل سهم هر واحد", maximum_discount_rate: "سقف درصد تخفیف",
   inventory_reserve_units: "ذخیرهٔ موجودی", regular_unit_price: "قیمت عادی", promotion_unit_price: "قیمت کمپین", unit_cost: "بهای تمام‌شده",
   supplier_funding_per_unit: "حمایت تأمین‌کننده", fixed_trade_spend: "هزینهٔ ثابت", variable_trade_spend_per_unit: "هزینهٔ متغیر",
-  available_inventory_units: "موجودی در دسترس", baseline_demand_units: "تقاضای مبنا", demand_lower: "حد پایین تقاضا",
+  available_inventory_units: "موجودی در دسترس", inventory_unit: "واحد موجودی", baseline_demand_units: "تقاضای مبنا", demand_unit: "واحد تقاضا", demand_lower: "حد پایین تقاضا",
   demand_point: "تقاضای میانی", demand_upper: "حد بالای تقاضا", policy_minimum_incremental_profit: "حداقل سود افزوده",
   policy_currency: "واحد پول آستانهٔ مدیر", policy_reference: "مرجع تأیید مدیر", policy_approved_by: "تأییدکنندهٔ آستانه",
   policy_as_of_date: "تاریخ آستانهٔ مدیر",
@@ -39,7 +39,7 @@ function initialForm(): FormValues {
     "request_id", "currency", "total_trade_spend_budget", "minimum_unit_contribution", "maximum_discount_rate", "inventory_reserve_units",
     "scenario_id", "store_id", "sku_id", "start_date", "end_date", "scenario_currency", "regular_unit_price", "promotion_unit_price",
     "unit_cost", "supplier_funding_per_unit", "fixed_trade_spend", "variable_trade_spend_per_unit", "available_inventory_units",
-    "baseline_demand_units", "demand_lower", "demand_point", "demand_upper", "policy_minimum_incremental_profit", "policy_currency",
+    "inventory_unit", "baseline_demand_units", "demand_unit", "demand_lower", "demand_point", "demand_upper", "policy_minimum_incremental_profit", "policy_currency",
     "policy_reference", "policy_approved_by", "policy_as_of_date",
   ];
   keys.forEach((key) => { form[key] = ""; });
@@ -138,7 +138,9 @@ export function ScenarioRequestBuilder({ onBuild }: Props) {
       <TextField form={form} name="fixed_trade_spend" label="هزینهٔ ثابت کمپین" numeric onChange={update} />
       <TextField form={form} name="variable_trade_spend_per_unit" label="هزینهٔ متغیر برای هر واحد" numeric onChange={update} />
       <TextField form={form} name="available_inventory_units" label="موجودی در دسترس برای کمپین" numeric hint="عدد صحیح؛ موجودی کل منهای رزروهای دیگر." onChange={update} />
+      <TextField form={form} name="inventory_unit" label="واحد موجودی" hint="مثلاً عدد، بسته یا کیلوگرم؛ با واحد تقاضا یکسان باشد." onChange={update} />
       <TextField form={form} name="baseline_demand_units" label="تقاضای مبنا در همین بازه" numeric hint="تقاضای مورد انتظار بدون این پروموشن؛ مبنایش را مستند کن." onChange={update} />
+      <TextField form={form} name="demand_unit" label="واحد تقاضا" hint="باید دقیقاً با واحد موجودی برابر باشد." onChange={update} />
       <div className={styles.demandGroup}><strong>تقاضای پیش‌بینی‌شده در صورت اجرای کمپین</strong><p>سه سناریوی پایین، میانی و بالا هستند؛ این‌ها فاصلهٔ اطمینان آماری نیستند.</p><div>
         <TextField form={form} name="demand_lower" label="پایین" numeric onChange={update} />
         <TextField form={form} name="demand_point" label="میانی" numeric onChange={update} />

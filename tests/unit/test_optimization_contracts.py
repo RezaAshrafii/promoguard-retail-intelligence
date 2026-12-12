@@ -66,7 +66,9 @@ def scenario(**overrides: object) -> PromotionScenario:
         "fixed_trade_spend": "100000",
         "variable_trade_spend_per_unit": "1000",
         "available_inventory_units": 200,
+        "inventory_unit": "عدد",
         "baseline_demand_units": 80,
+        "demand_unit": "عدد",
         "projected_demand_units": ProjectionInterval(point=100, lower=90, upper=120),
         "evidence": evidence(),
     }
@@ -117,6 +119,25 @@ def test_contract_rejects_inverted_projection_interval() -> None:
 def test_contract_rejects_non_finite_projection() -> None:
     with pytest.raises(ValidationError):
         ProjectionInterval(point=float("nan"), lower=0, upper=10)
+
+
+def test_demand_contract_preserves_decimal_precision_and_rejects_scale_over_12() -> None:
+    projection = ProjectionInterval(
+        point="1.005000000001", lower="1.005000000000", upper="1.005000000002"
+    )
+    assert projection.point == Decimal("1.005000000001")
+    assert scenario(baseline_demand_units="2.000000000001").baseline_demand_units == Decimal(
+        "2.000000000001"
+    )
+    with pytest.raises(ValidationError):
+        ProjectionInterval(point="1.0000000000001", lower="1", upper="2")
+    with pytest.raises(ValidationError):
+        scenario(baseline_demand_units="1.0000000000001")
+
+
+def test_contract_rejects_inventory_and_demand_unit_mismatch() -> None:
+    with pytest.raises(ValidationError, match="units must match"):
+        scenario(inventory_unit="kg", demand_unit="piece")
 
 
 def test_contract_rejects_boolean_inventory_values() -> None:
@@ -173,6 +194,40 @@ def test_budget_uses_upper_demand_when_point_is_within_budget() -> None:
     assert result.projected_trade_spend == Decimal("300000.0")
     assert result.status == "infeasible"
     assert FeasibilityCode.TRADE_SPEND_BUDGET_EXCEEDED in result.reasons
+
+
+def test_budget_manual_boundary_50_passes_and_49_fails() -> None:
+    candidate = scenario(
+        fixed_trade_spend="20",
+        variable_trade_spend_per_unit="2",
+        projected_demand_units=ProjectionInterval(point="15", lower="12", upper="15"),
+    )
+    at_limit = assess_scenarios(
+        request(candidate, total_trade_spend_budget="50", inventory_reserve_units=0)
+    )[0]
+    below_limit = assess_scenarios(
+        request(candidate, total_trade_spend_budget="49", inventory_reserve_units=0)
+    )[0]
+    assert at_limit.projected_trade_spend == Decimal(50)
+    assert FeasibilityCode.TRADE_SPEND_BUDGET_EXCEEDED not in at_limit.reasons
+    assert FeasibilityCode.TRADE_SPEND_BUDGET_EXCEEDED in below_limit.reasons
+
+
+def test_inventory_manual_boundary_15_passes_and_16_fails() -> None:
+    at_limit = scenario(
+        available_inventory_units=20,
+        projected_demand_units=ProjectionInterval(point="15", lower="12", upper="15"),
+    )
+    over_limit = scenario(
+        available_inventory_units=20,
+        projected_demand_units=ProjectionInterval(point="16", lower="12", upper="16"),
+    )
+    assert FeasibilityCode.PROJECTED_DEMAND_EXCEEDS_SELLABLE_INVENTORY not in assess_scenarios(
+        request(at_limit, inventory_reserve_units=5)
+    )[0].reasons
+    assert FeasibilityCode.PROJECTED_DEMAND_EXCEEDS_SELLABLE_INVENTORY in assess_scenarios(
+        request(over_limit, inventory_reserve_units=5)
+    )[0].reasons
 
 
 def test_all_infeasibility_reasons_are_reported_together() -> None:
@@ -365,6 +420,20 @@ def test_decision_policy_only_marks_candidate_when_lower_case_meets_hurdle() -> 
     assert result.assessments[0].decision == ScenarioDecision.CANDIDATE_FOR_HUMAN_REVIEW
     assert result.assessments[0].incremental_profit_lower == Decimal(960000)
     assert "نامزدی" in result.assessments[0].explanation
+
+
+def test_hurdle_equal_to_lower_is_candidate_and_equal_to_upper_is_unresolved() -> None:
+    strong = scenario(
+        scenario_id="boundary",
+        fixed_trade_spend="0",
+        projected_demand_units=ProjectionInterval(point=150, lower=140, upper=160),
+    )
+    comparison = compare_scenarios(request(strong))
+    bounds = comparison.scenarios[0].conditional_economics.incremental_profit
+    at_lower = evaluate_manager_policy(comparison, manager_policy(str(bounds.lower)))
+    at_upper = evaluate_manager_policy(comparison, manager_policy(str(bounds.upper)))
+    assert at_lower.assessments[0].decision == ScenarioDecision.CANDIDATE_FOR_HUMAN_REVIEW
+    assert at_upper.assessments[0].decision == ScenarioDecision.HURDLE_NOT_RESOLVED
 
 
 def test_manager_policy_response_preserves_auditable_economic_breakdown() -> None:

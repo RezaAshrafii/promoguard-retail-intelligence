@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from html import escape
 from io import BytesIO
 from pathlib import Path
@@ -48,6 +48,19 @@ def _number(value: object, digits: int = 1) -> str:
     except (TypeError, ValueError):
         return "—"
     return f"{number:,.{digits}f}".rstrip("0").rstrip(".")
+
+
+def _format_decimal_amount(value: object, digits: int = 2) -> str:
+    """Use the web formatter's decimal half-up rule for displayed financial values."""
+    try:
+        number = Decimal(str(value))
+        if not number.is_finite() or digits < 0 or digits > 20:
+            return "نامشخص"
+        quantum = Decimal(1).scaleb(-digits)
+        rounded = number.quantize(quantum, rounding=ROUND_HALF_UP)
+        return f"{rounded:,.{digits}f}"
+    except (InvalidOperation, TypeError, ValueError):
+        return "نامشخص"
 
 
 def _register_fonts() -> None:
@@ -265,13 +278,7 @@ def build_scenario_comparison_pdf(request: dict[str, Any], result: dict[str, Any
         return Paragraph(escape(_rtl(value)), style)
 
     def amount(value: object, digits: int = 2) -> str:
-        try:
-            number = Decimal(str(value))
-            if not number.is_finite():
-                return "نامشخص"
-            return f"{number:,.{digits}f}"
-        except (InvalidOperation, TypeError, ValueError):
-            return "نامشخص"
+        return _format_decimal_amount(value, digits)
 
     decision_labels = {
         "blocked_by_constraints": "دارای مانع در محدودیت‌ها",

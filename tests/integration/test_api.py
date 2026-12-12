@@ -732,8 +732,10 @@ def manager_scenario_request_body() -> dict[str, object]:
                     "fixed_trade_spend": "100000",
                     "variable_trade_spend_per_unit": "1000",
                     "available_inventory_units": 200,
+                    "inventory_unit": "عدد",
                     "baseline_demand_units": 80,
-                    "projected_demand_units": {"point": 100, "lower": 90, "upper": 120},
+                    "demand_unit": "عدد",
+                    "projected_demand_units": {"point": "100", "lower": "90", "upper": "120"},
                     "evidence": [
                         {
                             "field_name": field,
@@ -774,12 +776,12 @@ def test_manager_scenario_comparison_api_returns_bounded_policy_result(
     assert payload["budget_scope"] == "per_scenario_screen_only"
     assert payload["assessments"][0]["blocking_reasons"] == []
     assessment = payload["assessments"][0]
-    assert assessment["conditional_economics"]["baseline_profit"] == "2400000.0"
-    assert assessment["conditional_economics"]["promoted_profit"]["point"] == "2300000.0"
-    assert assessment["economic_sensitivity"]["cases"][1]["incremental_profit"] == "-100000.0"
+    assert assessment["conditional_economics"]["baseline_profit"] == "2400000"
+    assert assessment["conditional_economics"]["promoted_profit"]["point"] == "2300000"
+    assert assessment["economic_sensitivity"]["cases"][1]["incremental_profit"] == "-100000"
     assert assessment["discount_rate"] == "0.1"
     assert assessment["projected_unit_contribution"] == "24000"
-    assert assessment["projected_trade_spend"] == "220000.0"
+    assert assessment["projected_trade_spend"] == "220000"
     assert assessment["sellable_inventory_units"] == 180
     assert "میان سبد تقسیم نشده است" in payload["limitation"]
     assert "هویت او احراز نمی‌شود" in payload["limitation"]
@@ -867,6 +869,63 @@ def test_manager_scenario_pdf_rejects_currency_mismatch_without_returning_file(
     assert response.status_code == 422
     assert response.headers["content-type"].startswith("application/json")
     assert response.json()["detail"] == "manager hurdle currency must match scenario currency"
+
+
+@pytest.mark.parametrize("count", [1, 100])
+def test_manager_scenario_comparison_api_accepts_one_and_one_hundred_scenarios(
+    client: TestClient, count: int
+) -> None:
+    import copy
+
+    body = manager_scenario_request_body()
+    template = body["optimization"]["scenarios"][0]
+    body["optimization"]["scenarios"] = []
+    for index in range(count):
+        item = copy.deepcopy(template)
+        item["scenario_id"] = f"case-{index}"
+        body["optimization"]["scenarios"].append(item)
+    response = client.post("/v1/optimization/comparisons", json=body)
+    assert response.status_code == 200
+    assert len(response.json()["assessments"]) == count
+
+
+def test_manager_scenario_comparison_api_rejects_101_scenarios(client: TestClient) -> None:
+    import copy
+
+    body = manager_scenario_request_body()
+    template = body["optimization"]["scenarios"][0]
+    body["optimization"]["scenarios"] = []
+    for index in range(101):
+        item = copy.deepcopy(template)
+        item["scenario_id"] = f"case-{index}"
+        body["optimization"]["scenarios"].append(item)
+    response = client.post("/v1/optimization/comparisons", json=body)
+    assert response.status_code == 422
+    assert "at most 100 scenarios" in str(response.json()["detail"])
+
+
+def test_manager_scenario_comparison_api_rejects_quantity_unit_mismatch(
+    client: TestClient,
+) -> None:
+    body = manager_scenario_request_body()
+    body["optimization"]["scenarios"][0]["inventory_unit"] = "kg"
+    body["optimization"]["scenarios"][0]["demand_unit"] = "piece"
+    response = client.post("/v1/optimization/comparisons", json=body)
+    assert response.status_code == 422
+    assert "units must match" in str(response.json()["detail"])
+
+
+def test_manager_scenario_pdf_uses_half_up_for_tie_values(client: TestClient) -> None:
+    from io import BytesIO
+
+    from pypdf import PdfReader
+
+    body = manager_scenario_request_body()
+    body["optimization"]["scenarios"][0]["fixed_trade_spend"] = "100000.005"
+    response = client.post("/v1/optimization/comparisons/pdf", json=body)
+    assert response.status_code == 200
+    text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(response.content)).pages)
+    assert "100,000.01" in text
 
 
 def test_empty_and_oversized_uploads_are_rejected(
