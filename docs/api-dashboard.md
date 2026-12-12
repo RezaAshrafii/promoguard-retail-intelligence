@@ -30,11 +30,23 @@ resolved and restricted to the configured local `data/` root; paths outside it r
 |---|---|---|
 | `GET` | `/health` | Liveness: service and package health |
 | `GET` | `/ready` | Readiness: liveness plus durable pilot-storage check |
+| `POST` | `/v1/datasets` | Upload and validate a bounded CSV; returns a dataset ID |
+| `POST` | `/v1/datasets/import-path` | Register an approved local file within the private local data root |
+| `GET` | `/v1/datasets/{dataset_id}` | Read dataset metadata by ID |
+| `GET` | `/v1/datasets/{dataset_id}/promotions` | List paged promotion events for an accepted dataset |
 | `POST` | `/v1/panels/validate` | Validate a local canonical panel path |
 | `POST` | `/v1/panels/validate-upload` | Validate a bounded CSV upload |
 | `POST` | `/v1/promotions` | Detect and return a bounded event list |
 | `POST` | `/v1/audits` | Audit an explicit or deterministically selected event |
+| `POST` | `/v1/dashboard/summary` | Return the typed dashboard summary for an allowed local panel |
+| `POST` | `/v1/reports` | Queue a retail report for an uploaded dataset and selected event |
+| `GET` | `/v1/reports` | List report metadata without embedding report results |
+| `GET` | `/v1/reports/{report_id}` | Poll or read one stored report by ID |
+| `POST` | `/v1/reports/{report_id}/retry` | Retry a failed report under its stored configuration |
+| `GET` | `/v1/reports/{report_id}/pdf` | Download the report PDF once the report is ready |
+| `POST` | `/v1/experiments/hillstrom/reports` | Queue the separate public randomized-email benchmark analysis |
 | `POST` | `/v1/optimization/comparisons` | Compare up to 100 evidenced economic scenarios against a recorded manager-set profit hurdle |
+| `POST` | `/v1/optimization/comparisons/pdf` | Download the same scenario comparison as a review-only PDF |
 
 The economics comparison request contains `optimization` (the typed scenario list and hard
 constraints) and `policy` (the non-negative `minimum_incremental_profit`, matching ISO currency,
@@ -56,6 +68,14 @@ in the browser. The web review page validates the JSON syntax in the browser, th
 JSON text to the API so large decimal literals do not pass through JavaScript's lower-precision
 `Number` type. Decimal amounts in the response are formatted directly from their decimal strings.
 The budget-check figure uses upper projected demand; the page labels that basis beside the value.
+
+Demand values are decimal strings in the request and stay `Decimal` in calculations. The accepted
+representation limit is 12 fractional places and 28 total digits; this is a transport limit, not a
+forecast-accuracy claim. The scenario must declare both inventory and demand units; these labels
+must match after trimming and case folding. No implicit unit conversion occurs. Displayed financial
+amounts use half-up rounding, but eligibility and hurdle decisions use unrounded values. Because
+this is a local pre-release request contract, old unsaved scenario JSON without the two unit labels
+must be rebuilt in the current guided form.
 
 The review page clears a prior result as soon as its input changes and locks the editor while a
 request or file read is running. Main-page navigation links carry a section key so the requested

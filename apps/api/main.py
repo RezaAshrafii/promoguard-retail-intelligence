@@ -30,6 +30,7 @@ from apps.api.contracts import (
     PromotionListRequest,
     PromotionListResponse,
     ReportCreateRequest,
+    ReportListResponse,
     ReportResponse,
 )
 from apps.api.report_validation import validate_retail_report_result
@@ -74,7 +75,9 @@ HILLSTROM_PDF_SCHEMA_VERSION = "9"
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 LOCAL_DATA_ROOT = (REPOSITORY_ROOT / "data").resolve()
 HILLSTROM_DATASET_PATH = LOCAL_DATA_ROOT / "raw" / "hillstrom" / "hillstrom-email-analytics-2008.csv"
-RUNTIME_ROOT = (REPOSITORY_ROOT / "tmp" / "product-runtime").resolve()
+RUNTIME_ROOT = Path(
+    os.environ.get("PROMOGUARD_RUNTIME_ROOT", REPOSITORY_ROOT / "tmp" / "product-runtime")
+).resolve()
 UPLOAD_ROOT = RUNTIME_ROOT / "datasets"
 REPORT_ROOT = RUNTIME_ROOT / "reports"
 LOGGER = logging.getLogger(__name__)
@@ -386,6 +389,12 @@ def _write_snapshot(path: Path, content: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _safe_upload_filename(filename: str | None) -> str:
+    """Keep only a bounded basename from client-controlled upload metadata."""
+    basename = (filename or "dataset.csv").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    return basename[:255] if basename and basename not in {".", ".."} else "dataset.csv"
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global _RUNTIME_LOCK
@@ -409,9 +418,14 @@ app = FastAPI(
     ),
 )
 
+_test_cors_origin = os.environ.get("PROMOGUARD_CORS_ORIGIN")
+_allowed_origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
+if _test_cors_origin and _test_cors_origin not in _allowed_origins:
+    _allowed_origins.append(_test_cors_origin)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=_allowed_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
@@ -470,9 +484,16 @@ def _load_valid_panel(input_path: str) -> pd.DataFrame:
             resolved_input, max_bytes=MAX_UPLOAD_BYTES, max_rows=MAX_PANEL_ROWS
         )
     except FileNotFoundError as error:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Local panel was not found under the configured data root.",
+        ) from error
     except ValueError as error:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+        detail = str(error)
+        for local_root in (REPOSITORY_ROOT, LOCAL_DATA_ROOT, RUNTIME_ROOT):
+            detail = detail.replace(str(local_root), "[local path]")
+            detail = detail.replace(str(local_root).replace("\\", "/"), "[local path]")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail) from error
     report = validate_canonical_panel(panel, max_rows=MAX_PANEL_ROWS)
     if not report["valid"]:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=report)
@@ -541,7 +562,7 @@ async def create_dataset(file: Annotated[UploadFile, File(description="فایل 
     await run_in_threadpool(_write_snapshot, dataset_path, content)
     record = {
         "dataset_id": dataset_id,
-        "filename": file.filename or "dataset.csv",
+        "filename": _safe_upload_filename(file.filename),
         "size_bytes": len(content),
         "sha256": hashlib.sha256(content).hexdigest(),
         "path": str(dataset_path),
@@ -1065,9 +1086,9 @@ def _run_report(
         report["status"] = "failed"
         report["error"] = "رویداد برای تحلیل آماده نیست؛ تاریخ کمپین، سابقهٔ فروش و کامل‌بودن فایل را بررسی کنید."
     except (KeyError, OSError, TypeError, ValueError) as error:
+        LOGGER.warning("Retail report %s failed: %s", report_id, error)
         report["status"] = "failed"
-        report["error"] = (str(error) if isinstance(error, ValueError)
-                           else "خواندن یا ذخیرهٔ گزارش ناموفق بود؛ فایل و فضای ذخیره‌سازی را بررسی کنید.")
+        report["error"] = "گزارش کامل نشد؛ فایل و دادهٔ ورودی را بررسی کنید و در صورت تکرار شناسه را ارائه دهید."
     except Exception:
         # A background job must not remain "running" after an unexpected failure.
         LOGGER.exception("Report job failed: %s", report_id)
@@ -1140,8 +1161,9 @@ def _run_hillstrom_report(report_id: str) -> None:
         report["progress"] = 100
         report["status"] = "ready"
     except (OSError, KeyError, TypeError, ValueError) as error:
+        LOGGER.warning("Hillstrom report %s failed: %s", report_id, error)
         report["status"] = "failed"
-        report["error"] = str(error) if isinstance(error, ValueError) else "خواندن یا ذخیرهٔ گزارش آزمایش ناموفق بود."
+        report["error"] = "تحلیل کامل نشد؛ دادهٔ benchmark را بررسی کنید و در صورت تکرار شناسه را ارائه دهید."
     except Exception:
         LOGGER.exception("Hillstrom report job failed: %s", report_id)
         report["status"] = "failed"
@@ -1238,13 +1260,11 @@ def get_report(report_id: str) -> dict[str, object]:
     return report
 
 
-@app.get("/v1/reports")
+@app.get("/v1/reports", response_model=ReportListResponse)
 def list_reports(limit: int = Query(default=50, ge=1, le=100)) -> dict[str, object]:
     records = _store().list("report", limit)
-    return {"reports": [
-        {key: value for key, value in record.items() if key != "result"}
-        for record in records
-    ]}
+    allowed = {"report_id", "analysis_type", "status", "created_at"}
+    return {"reports": [{key: record[key] for key in allowed if key in record} for record in records]}
 
 
 @app.post("/v1/reports/{report_id}/retry", response_model=ReportResponse, status_code=202)

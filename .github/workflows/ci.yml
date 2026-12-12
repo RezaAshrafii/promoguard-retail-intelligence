@@ -17,11 +17,18 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -e .
+        working-directory: ..
       - run: npm ci
       - run: npm run lint
       - run: npm test
       - run: npm run typecheck
       - run: npm run build
+        env:
+          PROMOGUARD_E2E_RUNTIME: "1"
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
   test:
@@ -36,6 +43,7 @@ jobs:
       # subsequent pip-audit checks the same safe environment used by CI.
       - run: python -m pip install --upgrade "pip>=26.2.1" "setuptools>=83"
       - run: python -m pip install -e ".[dev,dashboard]"
+      - run: python -m pip freeze > python-environment-py311.txt
       - run: ruff check .
       - run: pytest --cov=promoguard --cov=apps --cov-fail-under=70 -q
       - run: python -m compileall -q src apps demo
@@ -43,4 +51,39 @@ jobs:
       - run: python -m bandit -r src apps -q
       - run: python -m pip_audit --progress-spinner off
       - run: python -m pip wheel --no-deps . --wheel-dir dist
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: resolved-python-3.11-environment
+          path: python-environment-py311.txt
+          if-no-files-found: warn
+  compatibility-py312:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade "pip>=26.2.1" "setuptools>=83"
+      - run: python -m pip install -e ".[dev,dashboard]"
+      - run: python -m pip freeze > python-environment-py312.txt
+      - run: ruff check .
+      - run: pytest -q
+      - uses: actions/upload-artifact@v6
+        with:
+          name: resolved-python-3.12-environment
+          path: python-environment-py312.txt
+          if-no-files-found: error
+  wheel-install-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --upgrade "pip>=26.2.1" "setuptools>=83" build
+      - run: python -m pip wheel --no-deps . --wheel-dir dist
+      - run: python -m venv /tmp/promoguard-wheel-smoke
+      - run: /tmp/promoguard-wheel-smoke/bin/python -m pip install dist/*.whl
+      - run: /tmp/promoguard-wheel-smoke/bin/promoguard health
 

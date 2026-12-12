@@ -62,7 +62,8 @@ def test_aggregate_conversion_keeps_source_method_and_checksums_separate(
     complete_journey.main()
 
     output = tmp_path / "output" / (
-        "week-index-not-real-dates_complete-journey_product-908846_aggregate-display-mailer.csv"
+        "week-index-not-real-dates_complete-journey_product-908846_aggregate-display-mailer_"
+        f"{hashlib.sha256(source.read_bytes()).hexdigest()[:12]}.csv"
     )
     metadata = json.loads(output.with_suffix(".metadata.json").read_text("utf-8"))
     assert metadata["schema_version"] == "2.0.0"

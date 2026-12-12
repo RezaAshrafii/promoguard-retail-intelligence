@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -40,20 +43,42 @@ def find_workbook(input_path: str | Path) -> Path:
     path = Path(input_path)
     if path.is_file() and path.suffix.lower() in {".xlsx", ".xlsm"}:
         return path
-    matches = sorted(path.rglob("*.xlsx")) if path.exists() else []
+    if path.is_file():
+        raise ValueError(f"Expected an .xlsx or .xlsm workbook, got: {path.suffix or 'no extension'}")
+    matches = sorted([*path.rglob("*.xlsx"), *path.rglob("*.xlsm")]) if path.exists() else []
     if not matches:
         raise FileNotFoundError(f"No .xlsx workbook found under: {path}")
+    if len(matches) > 1:
+        choices = ", ".join(item.name for item in matches[:5])
+        raise ValueError(
+            f"Multiple Excel workbooks found under {path}; pass one workbook explicitly: {choices}"
+        )
     return matches[0]
 
 
 def load_workbook(input_path: str | Path) -> dict[str, pd.DataFrame]:
     """Load the three analytical sheets; row 2 contains the real headers."""
     workbook = find_workbook(input_path)
-    return {
+    frames = {
         "transactions": pd.read_excel(workbook, sheet_name=TRANSACTION_SHEET, header=1),
         "stores": pd.read_excel(workbook, sheet_name=STORE_SHEET, header=1),
         "products": pd.read_excel(workbook, sheet_name=PRODUCT_SHEET, header=1),
     }
+    required = {
+        "transactions": REQUIRED_TRANSACTION_COLUMNS,
+        "stores": {"STORE_ID"},
+        "products": {"UPC"},
+    }
+    for name, frame in frames.items():
+        normalized_columns = {str(column).strip() for column in frame.columns}
+        missing = sorted(required[name] - normalized_columns)
+        if frame.empty or missing:
+            raise ValueError(
+                f"Workbook sheet {name!r} is empty or missing required columns: {missing}"
+            )
+        if len(normalized_columns) != len(frame.columns):
+            raise ValueError(f"Workbook sheet {name!r} has duplicate columns after trimming")
+    return frames
 
 
 def load_dataset(input_path: str | Path) -> dict[str, pd.DataFrame]:
@@ -82,6 +107,40 @@ def _non_numeric_counts(frame: pd.DataFrame, columns: list[str]) -> dict[str, in
     }
 
 
+def _coerce_integer_identifier(value: object) -> int:
+    if pd.isna(value):
+        raise ValueError("missing identifier")
+    if isinstance(value, (float, np.floating)) and (
+        not math.isfinite(float(value)) or abs(float(value)) > 2**53
+    ):
+        raise ValueError("identifier is not exactly represented")
+    try:
+        numeric = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError, AttributeError) as error:
+        raise ValueError("identifier is not numeric") from error
+    if not numeric.is_finite() or numeric != numeric.to_integral_value():
+        raise ValueError("identifier must be a finite integer")
+    integer = int(numeric)
+    if integer < 0 or integer > 2**63 - 1:
+        raise ValueError("identifier is outside the supported nonnegative int64 range")
+    return integer
+
+
+def _invalid_identifier_counts(frame: pd.DataFrame, columns: list[str]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for column in columns:
+        if column not in frame:
+            continue
+        count = 0
+        for value in frame[column]:
+            try:
+                _coerce_integer_identifier(value)
+            except (ValueError, TypeError):
+                count += 1
+        counts[column] = count
+    return counts
+
+
 def _global_week_gaps(dates: pd.Series) -> int:
     unique_dates = pd.Series(pd.to_datetime(dates, errors="coerce").dropna().unique())
     valid_dates = unique_dates.sort_values()
@@ -96,8 +155,40 @@ def validate_transactions(frame: pd.DataFrame) -> dict[str, Any]:
     working = frame.rename(columns=lambda column: str(column).strip()).copy()
     columns = set(working.columns)
     missing_columns = sorted(REQUIRED_TRANSACTION_COLUMNS - columns)
+    duplicate_columns = int(working.columns.duplicated().sum())
+    empty_source = len(working) == 0
+    if duplicate_columns:
+        return {
+            "dataset": "dunnhumby-breakfast-at-the-frat",
+            "grain": "one row per week_end_date × store_num × upc",
+            "rows": len(working),
+            "columns": sorted(columns),
+            "missing_required_columns": missing_columns,
+            "date_parse_errors": None,
+            "invalid_calendar_dates": 0,
+            "date_missing_values": None,
+            "global_week_gaps": None,
+            "numeric_parse_errors": {},
+            "numeric_non_finite_values": {},
+            "missing_grain_identifiers": {},
+            "grain_identifier_parse_errors": {},
+            "numeric_missing_values": {},
+            "negative_values": {},
+            "duplicate_grain_rows": None,
+            "duplicate_column_names": duplicate_columns,
+            "empty_source": empty_source,
+            "invalid_promotion_values": {},
+            "missing_promotion_values": {},
+            "promotion_flag_conflict_rows": 0,
+            "promotion_rows": 0,
+            "zero_price_with_sales_rows": 0,
+            "price_above_base_rows": 0,
+            "warnings": ["Column names collide after whitespace trimming."],
+            "valid": False,
+        }
 
     date_parse_errors = None
+    invalid_calendar_dates = 0
     date_missing_values = None
     global_week_gaps = None
     if "WEEK_END_DATE" in working:
@@ -105,6 +196,9 @@ def validate_transactions(frame: pd.DataFrame) -> dict[str, Any]:
         parsed_dates = pd.to_datetime(raw_dates, errors="coerce", format="mixed")
         date_missing_values = int(raw_dates.isna().sum())
         date_parse_errors = int((raw_dates.notna() & parsed_dates.isna()).sum())
+        invalid_calendar_dates = int(
+            (parsed_dates.notna() & ~parsed_dates.dt.year.between(1900, 2100)).sum()
+        )
         global_week_gaps = _global_week_gaps(parsed_dates)
         working["WEEK_END_DATE"] = parsed_dates
 
@@ -120,7 +214,7 @@ def validate_transactions(frame: pd.DataFrame) -> dict[str, Any]:
         if column in working
     }
     missing_grain_identifiers = missing_identifier_counts(working, ["STORE_NUM", "UPC"])
-    grain_identifier_parse_errors = _non_numeric_counts(working, ["STORE_NUM", "UPC"])
+    grain_identifier_parse_errors = _invalid_identifier_counts(working, ["STORE_NUM", "UPC"])
     numeric_missing_values = {
         column: int(working[column].isna().sum())
         for column in NUMERIC_COLUMNS
@@ -170,6 +264,7 @@ def validate_transactions(frame: pd.DataFrame) -> dict[str, Any]:
 
     fatal_counts = [
         date_parse_errors or 0,
+        invalid_calendar_dates,
         date_missing_values or 0,
         duplicate_rows or 0,
         promotion_flag_conflicts,
@@ -181,6 +276,8 @@ def validate_transactions(frame: pd.DataFrame) -> dict[str, Any]:
         *invalid_promotion_values.values(),
         *missing_promotion_values.values(),
         numeric_missing_values.get("UNITS", 0),
+        duplicate_columns,
+        int(empty_source),
     ]
     warnings = []
     if any(numeric_missing_values.values()):
@@ -199,7 +296,10 @@ def validate_transactions(frame: pd.DataFrame) -> dict[str, Any]:
         "columns": sorted(columns),
         "missing_required_columns": missing_columns,
         "date_parse_errors": date_parse_errors,
+        "invalid_calendar_dates": invalid_calendar_dates,
         "date_missing_values": date_missing_values,
+        "duplicate_column_names": duplicate_columns,
+        "empty_source": empty_source,
         "global_week_gaps": global_week_gaps,
         "numeric_parse_errors": numeric_parse_errors,
         "numeric_non_finite_values": numeric_non_finite_values,
@@ -220,7 +320,7 @@ def validate_transactions(frame: pd.DataFrame) -> dict[str, Any]:
 
 
 def _normalize_identifier(series: pd.Series) -> pd.Series:
-    numeric = pd.to_numeric(series, errors="raise").astype("int64")
+    numeric = series.map(_coerce_integer_identifier).astype("int64")
     return numeric.astype("string")
 
 
@@ -287,7 +387,12 @@ def build_weekly_panel(frames: dict[str, pd.DataFrame]) -> pd.DataFrame:
         stores = _collapse_lookup(stores, "store_id")
         transactions = transactions.merge(stores, on="store_id", how="left", validate="many_to_one")
 
-    return transactions.sort_values(GRAIN_COLUMNS_NORMALIZED).reset_index(drop=True)
+    result = transactions.sort_values(GRAIN_COLUMNS_NORMALIZED).reset_index(drop=True)
+    if len(result) != len(transactions):
+        raise ValueError("Lookup joins changed transaction row count")
+    if result.duplicated(subset=GRAIN_COLUMNS_NORMALIZED).any():
+        raise ValueError("Canonical grain is not unique after identifier normalization and joins")
+    return result
 
 
 def sha256_file(path: Path) -> str:
@@ -330,10 +435,14 @@ def build_panel(input_path: str | Path, output_dir: str | Path) -> dict[str, Any
 
     workbook = find_workbook(input_path)
     provenance = {
+        "schema_version": "1.0.0",
         "dataset": "dunnhumby Breakfast at the Frat",
         "source_url": "https://www.dunnhumby.com/source-files/",
         "workbook": workbook.name,
         "workbook_sha256": sha256_file(workbook),
+        "processed_at_utc": datetime.now(UTC).isoformat(),
+        "retrieved_at_utc": None,
+        "license_status": "review_required_before_external_or_commercial_use",
         "source_grain": report["grain"],
         "source_rows": report["rows"],
         "canonical_rows": len(panel),

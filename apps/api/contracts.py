@@ -168,3 +168,16 @@ class ReportResponse(BaseModel):
     result: dict[str, object] | None = None
     error: str | None = None
     created_at: str | None = None
+
+
+class ReportListItemResponse(BaseModel):
+    """Minimum report-history data needed by the local dashboard."""
+
+    report_id: str
+    analysis_type: str | None = None
+    status: str
+    created_at: str | None = None
+
+
+class ReportListResponse(BaseModel):
+    reports: list[ReportListItemResponse]

@@ -174,7 +174,10 @@ def main() -> None:
 
     source_digest = _sha256_file(source_for_metadata)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    output = OUTPUT_DIR / f"week-index-not-real-dates_complete-journey_product-908846_{source_kind}.csv"
+    output = OUTPUT_DIR / (
+        f"week-index-not-real-dates_complete-journey_product-908846_"
+        f"{source_kind}_{source_digest[:12]}.csv"
+    )
     temporary = output.with_name(f"{output.name}.tmp")
     frame.to_csv(temporary, index=False)
     os.replace(temporary, output)

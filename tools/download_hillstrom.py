@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.request import Request, urlopen
 
 from promoguard.experiments.hillstrom import HILLSTROM_DOWNLOAD_URL
 
 
-def download(output: Path, *, force: bool = False) -> dict[str, str | int]:
+def download(output: Path) -> dict[str, str | int]:
     """Fetch the publisher-linked CSV using an atomic local write."""
     output = output.resolve()
-    if output.exists() and not force:
-        raise FileExistsError(f"Refusing to overwrite existing file: {output}; pass --force to replace it")
+    metadata_path = output.with_suffix(output.suffix + ".metadata.json")
+    if output.exists() or metadata_path.exists():
+        raise FileExistsError(f"Refusing to overwrite existing dataset or provenance: {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256()
     byte_count = 0
@@ -36,10 +39,37 @@ def download(output: Path, *, force: bool = False) -> dict[str, str | int]:
                     byte_count += len(chunk)
         if byte_count == 0:
             raise OSError("Publisher returned an empty file")
-        if output.exists() and not force:
+        if output.exists():
             raise FileExistsError(f"Refusing to overwrite existing file: {output}")
-        os.replace(temporary_path, output)
-        return {"path": str(output), "bytes": byte_count, "sha256": digest.hexdigest()}
+        source_hash = digest.hexdigest()
+        metadata = {
+            "schema_version": "1.0.0",
+            "dataset": "Hillstrom Email Analytics challenge",
+            "source_url": HILLSTROM_DOWNLOAD_URL,
+            "source_version": "publisher-linked challenge CSV; upstream version not declared",
+            "retrieved_at_utc": datetime.now(UTC).isoformat(),
+            "bytes": byte_count,
+            "sha256": source_hash,
+            "license_status": "review_required_before_external_or_commercial_use",
+            "download_method": "publisher-linked HTTPS response; atomic local write",
+        }
+        metadata_temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", prefix=f"{metadata_path.name}.",
+                suffix=".part", dir=output.parent, delete=False,
+            ) as temporary:
+                metadata_temporary = Path(temporary.name)
+                json.dump(metadata, temporary, indent=2)
+                temporary.write("\n")
+            if output.exists() or metadata_path.exists():
+                raise FileExistsError(f"Refusing to overwrite existing dataset or provenance: {output}")
+            os.replace(temporary_path, output)
+            os.replace(metadata_temporary, metadata_path)
+        finally:
+            if metadata_temporary is not None:
+                metadata_temporary.unlink(missing_ok=True)
+        return {"path": str(output), "bytes": byte_count, "sha256": source_hash}
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
@@ -52,11 +82,8 @@ def main() -> None:
         type=Path,
         default=Path("data/raw/hillstrom/hillstrom-email-analytics-2008.csv"),
     )
-    parser.add_argument("--force", action="store_true", help="Replace an existing output file")
     arguments = parser.parse_args()
-    import json
-
-    print(json.dumps(download(arguments.output, force=arguments.force), indent=2))
+    print(json.dumps(download(arguments.output), indent=2))
 
 
 if __name__ == "__main__":

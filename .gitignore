@@ -24,6 +24,7 @@ mlruns/
 .vscode/
 frontend/node_modules/
 frontend/.next/
+frontend/.next-e2e/
 frontend/*.tsbuildinfo
 tmp/*.log
 tmp/*.png
