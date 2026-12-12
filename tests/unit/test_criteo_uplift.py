@@ -7,6 +7,7 @@ from promoguard.causal.criteo_uplift import (
     DEFAULT_SPLIT_SEED,
     FEATURE_COLUMNS,
     _fit_learner,
+    _gate_payload,
     _model_diagnostics,
     _poisson_bootstrap_qini,
     _qini_curve,
@@ -146,8 +147,53 @@ def test_qini_policy_rates_distinguish_scaled_qini_from_prefix_ate() -> None:
     assert point["control_rows"] == 1
     assert point["qini"] == pytest.approx(1.0)
     assert point["qini_per_ranked_row"] == pytest.approx(0.5)
+    assert point["qini_per_ranked_row"] == pytest.approx(point["qini"] / point["prefix_population"])
     assert point["difference_in_means_incremental_rate"] == pytest.approx(1.0)
     assert point["ipw_incremental_rate"] == pytest.approx(1.0)
+
+
+def test_qini_tied_scores_are_grouped_and_invariant_to_row_order() -> None:
+    frame = pd.concat([criteo_test_fixture()] * 5, ignore_index=True)
+    scores = pd.Series([2.0] * 6 + [1.0] * 6 + [0.0] * 8, index=frame.index)
+    original = _qini_curve(frame, scores)
+    order = frame.sample(frac=1, random_state=31).index
+    shuffled = frame.loc[order]
+    shuffled_scores = scores.loc[order]
+    reordered = _qini_curve(shuffled, shuffled_scores)
+    assert original == reordered
+    assert original["score_tie_groups"] == 3
+
+
+def test_all_equal_scores_have_no_arbitrary_within_tie_qini_order() -> None:
+    frame = pd.concat([criteo_test_fixture()] * 5, ignore_index=True)
+    result = _qini_curve(frame, pd.Series(1.0, index=frame.index))
+    assert result["score_tie_groups"] == 1
+    assert result["raw_auqc"] == pytest.approx(result["random_line_auqc"])
+    assert result["qini_coefficient"] == pytest.approx(0.0)
+
+
+def test_qini_rejects_labeled_scores_from_a_different_row_order() -> None:
+    frame = criteo_test_fixture()
+    with pytest.raises(ValueError, match="score index"):
+        _qini_curve(frame, pd.Series([1.0, 2.0, 3.0, 4.0], index=[1, 0, 2, 3]))
+
+
+def test_fixed_ranking_bootstrap_is_row_order_invariant_with_ties() -> None:
+    frame = pd.concat([criteo_test_fixture()] * 10, ignore_index=True)
+    scores = pd.Series([1.0] * len(frame), index=frame.index)
+    original = _poisson_bootstrap_qini(frame, scores, replicates=30, seed=17)
+    order = frame.sample(frac=1, random_state=22).index
+    reordered = _poisson_bootstrap_qini(frame.loc[order], scores.loc[order], replicates=30, seed=17)
+    assert original == reordered
+
+
+@pytest.mark.parametrize("checks", [{"pass": True}, {"pass": False}, {"unknown": None}])
+def test_rank_gate_never_calls_a_missing_or_failed_control_a_success(checks: dict) -> None:
+    result = _gate_payload(checks)
+    expected = all(value is True for value in checks.values())
+    assert result["all_control_checks_passed"] is expected
+    if not expected:
+        assert "failed" in result["reason"]
 
 
 @pytest.mark.parametrize("treatment", [0, 1])
@@ -211,3 +257,4 @@ def test_histogram_uplift_learner_produces_finite_scores() -> None:
     assert scores.notna().all()
     assert diagnostics["algorithm"] == "histogram gradient boosting"
     assert diagnostics["training_completed"] is True
+    assert scores.index.equals(frame.index)

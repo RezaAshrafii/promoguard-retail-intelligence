@@ -253,7 +253,8 @@ def main() -> None:
             parser.error("uplift-benchmark requires --input and --output")
         result = evaluate_uplift_models(args.input, chunksize=args.chunksize)
         args.output.mkdir(parents=True, exist_ok=True)
-        (args.output / "criteo-uplift-model-ranking.json").write_text(
+        artifact_version = str(result.get("artifact_schema_version", "unversioned"))
+        (args.output / f"criteo-uplift-model-ranking-v{artifact_version}.json").write_text(
             json.dumps(result, indent=2), encoding="utf-8"
         )
         print(json.dumps(result, indent=2))

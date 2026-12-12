@@ -176,7 +176,7 @@ def test_uplift_command_writes_exact_domain_payload(
         str(output),
     )
 
-    stored = json.loads((output / "criteo-uplift-model-ranking.json").read_text("utf-8"))
+    stored = json.loads((output / "criteo-uplift-model-ranking-vunversioned.json").read_text("utf-8"))
     assert stored == expected
     assert json.loads(capsys.readouterr().out) == expected
 

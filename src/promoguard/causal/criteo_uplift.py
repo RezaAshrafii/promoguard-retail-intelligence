@@ -313,14 +313,18 @@ def _uplift_scores(
         model = models[0]
         treated = frame[features].assign(treatment=1)
         control = frame[features].assign(treatment=0)
-        return pd.Series(model.predict_proba(treated)[:, 1] - model.predict_proba(control)[:, 1])
+        return pd.Series(
+            model.predict_proba(treated)[:, 1] - model.predict_proba(control)[:, 1],
+            index=frame.index,
+        )
     if learner == "t_learner":
         treated_model, control_model = models
         if control_model is None:
             raise RuntimeError("T-Learner requires separate treated and control models.")
         return pd.Series(
             treated_model.predict_proba(frame[features])[:, 1]
-            - control_model.predict_proba(frame[features])[:, 1]
+            - control_model.predict_proba(frame[features])[:, 1],
+            index=frame.index,
         )
     raise ValueError(f"unknown uplift learner: {learner}")
 
@@ -359,7 +363,10 @@ def _require_qini_inputs(frame: pd.DataFrame, score: pd.Series) -> None:
         raise ValueError("Qini input must contain at least one row.")
     if len(score) != len(frame):
         raise ValueError("Qini score length must match the frame row count.")
-    if not np.isfinite(score.to_numpy(dtype="float64")).all():
+    if isinstance(score, pd.Series) and not score.index.equals(frame.index):
+        raise ValueError("Qini score index must exactly match the frame row order.")
+    score_values = np.asarray(score, dtype="float64")
+    if not np.isfinite(score_values).all():
         raise ValueError("Qini scores must all be finite.")
     if not frame[TREATMENT_COLUMN].isin([0, 1]).all():
         raise ValueError("Qini treatment must contain only 0 or 1.")
@@ -369,57 +376,76 @@ def _require_qini_inputs(frame: pd.DataFrame, score: pd.Series) -> None:
         raise ValueError("Qini requires at least one treated and one control row.")
 
 
+def _trapezoid_area(y: np.ndarray, x: np.ndarray) -> float:
+    """Integrate adjacent curve boundaries without relying on NumPy-version aliases."""
+    return float(np.sum((y[:-1] + y[1:]) * 0.5 * np.diff(x)))
+
+
+def _gate_payload(checks: dict[str, object]) -> dict[str, Any]:
+    """Require every predeclared gate to be literally true; missing/unknown is a failure."""
+    passed = all(value is True for value in checks.values())
+    return {
+        **checks,
+        "all_control_checks_passed": passed,
+        "promotion_allowed": False,
+        "reason": (
+            "All predeclared benchmark QA checks passed; business-policy promotion remains disabled."
+            if passed
+            else "One or more predeclared benchmark QA checks failed or are unknown; no learner may be promoted."
+        ),
+    }
+
+
 def _qini_curve(frame: pd.DataFrame, score: pd.Series) -> dict[str, Any]:
     _require_qini_inputs(frame, score)
-    ranked = (
-        frame.assign(
-            _score=score.to_numpy(),
-            _tie_breaker=_stable_row_hash(frame, DEFAULT_SPLIT_SEED + 2_000).to_numpy(),
-        )
-        .sort_values(["_score", "_tie_breaker"], ascending=[False, True], kind="mergesort")
-        .reset_index(drop=True)
+    ranked = frame.assign(_score=np.asarray(score, dtype="float64")).sort_values(
+        "_score", ascending=False, kind="mergesort"
     )
-    treated = ranked["treatment"].eq(1)
-    control = ~treated
-    treated_cumulative = treated.cumsum()
-    control_cumulative = control.cumsum()
-    treated_successes = (treated & ranked["visit"].eq(1)).cumsum()
-    control_successes = (control & ranked["visit"].eq(1)).cumsum()
-    control_count = control_cumulative.to_numpy(dtype="float64")
+    ranked["_treated_success"] = (
+        ranked["treatment"].eq(1) & ranked["visit"].eq(1)
+    ).astype("int8")
+    ranked["_control_success"] = (
+        ranked["treatment"].eq(0) & ranked["visit"].eq(1)
+    ).astype("int8")
+    grouped = ranked.groupby("_score", sort=False, observed=True)
+    treated_count = grouped["treatment"].sum().to_numpy(dtype="float64")
+    control_count = grouped.size().to_numpy(dtype="float64") - treated_count
+    treated_successes = grouped["_treated_success"].sum().to_numpy(dtype="float64")
+    control_successes = grouped["_control_success"].sum().to_numpy(dtype="float64")
+    cumulative_treated = np.cumsum(treated_count)
+    cumulative_control = np.cumsum(control_count)
+    cumulative_treated_successes = np.cumsum(treated_successes)
+    cumulative_control_successes = np.cumsum(control_successes)
     control_rate = np.divide(
-        control_successes.to_numpy(dtype="float64"),
-        control_count,
-        out=np.zeros(len(ranked), dtype="float64"),
-        where=control_count != 0,
+        cumulative_control_successes,
+        cumulative_control,
+        out=np.zeros_like(cumulative_control),
+        where=cumulative_control != 0,
     )
-    qini = pd.Series(
-        treated_successes.to_numpy(dtype="float64")
-        - treated_cumulative.to_numpy(dtype="float64") * control_rate
-    )
-    both_arms_observed = treated_cumulative.gt(0) & control_cumulative.gt(0)
-    qini = qini.where(both_arms_observed, 0.0)
-    x = pd.Series(range(1, len(ranked) + 1), dtype="float64") / len(ranked)
-    raw_auqc = float(
-        0.5 * (qini.shift(1, fill_value=0) + qini).mul(x.diff().fillna(x.iloc[0])).sum()
-    )
-    random_line_auqc = 0.5 * float(qini.iloc[-1])
+    qini_boundaries = cumulative_treated_successes - cumulative_treated * control_rate
+    qini_boundaries[(cumulative_treated == 0) | (cumulative_control == 0)] = 0.0
+    group_rows = treated_count + control_count
+    x_boundaries = np.cumsum(group_rows) / len(ranked)
+    x = np.concatenate(([0.0], x_boundaries))
+    qini = np.concatenate(([0.0], qini_boundaries))
+    raw_auqc = _trapezoid_area(qini, x)
+    random_line_auqc = 0.5 * float(qini[-1])
     qini_coefficient = raw_auqc - random_line_auqc
     points = []
     treatment_probability = float(ranked[TREATMENT_COLUMN].mean())
-    treated_indicator = ranked[TREATMENT_COLUMN].to_numpy(dtype="float64")
-    outcomes = ranked["visit"].to_numpy(dtype="float64")
-    ipw_contribution = (
-        treated_indicator * outcomes / treatment_probability
-        - (1.0 - treated_indicator) * outcomes / (1.0 - treatment_probability)
+    ipw_group = (
+        treated_successes / treatment_probability
+        - control_successes / (1.0 - treatment_probability)
     )
-    ipw_cumulative = np.cumsum(ipw_contribution)
+    ipw_boundaries = np.concatenate(([0.0], np.cumsum(ipw_group)))
     for fraction in (0.10, 0.20, 0.30):
-        index = min(len(ranked) - 1, max(0, math.ceil(len(ranked) * fraction) - 1))
-        prefix_rows = index + 1
-        prefix_treated = int(treated_cumulative.iloc[index])
-        prefix_control = int(control_cumulative.iloc[index])
+        prefix_rows = min(len(ranked), max(1, math.ceil(len(ranked) * fraction)))
+        prefix_population = len(ranked) * fraction
+        prefix_treated = float(np.interp(fraction, x, np.concatenate(([0.0], cumulative_treated))))
+        prefix_control = float(np.interp(fraction, x, np.concatenate(([0.0], cumulative_control))))
+        qini_value = float(np.interp(fraction, x, qini))
         difference_in_means = (
-            float(qini.iloc[index] / prefix_treated)
+            float(qini_value / prefix_treated)
             if prefix_treated and prefix_control
             else None
         )
@@ -427,12 +453,13 @@ def _qini_curve(frame: pd.DataFrame, score: pd.Series) -> dict[str, Any]:
             {
                 "fraction": fraction,
                 "prefix_rows": prefix_rows,
+                "prefix_population": prefix_population,
                 "treated_rows": prefix_treated,
                 "control_rows": prefix_control,
-                "qini": float(qini.iloc[index]),
-                "qini_per_ranked_row": float(qini.iloc[index] / prefix_rows),
+                "qini": qini_value,
+                "qini_per_ranked_row": float(qini_value / prefix_population),
                 "difference_in_means_incremental_rate": difference_in_means,
-                "ipw_incremental_rate": float(ipw_cumulative[index] / prefix_rows),
+                "ipw_incremental_rate": float(np.interp(fraction, x, ipw_boundaries) / prefix_population),
             }
         )
     return {
@@ -441,7 +468,8 @@ def _qini_curve(frame: pd.DataFrame, score: pd.Series) -> dict[str, Any]:
         "qini_coefficient": qini_coefficient,
         "qini_at": points,
         "n": len(ranked),
-        "qini_final": float(qini.iloc[-1]),
+        "qini_final": float(qini[-1]),
+        "score_tie_groups": len(group_rows),
     }
 
 
@@ -456,43 +484,56 @@ def _poisson_bootstrap_qini(
     if replicates < 2:
         raise ValueError("replicates must be at least 2.")
     _require_qini_inputs(frame, score)
-    ranked = (
-        frame.assign(
-            _score=score.to_numpy(),
-            _tie_breaker=_stable_row_hash(frame, DEFAULT_SPLIT_SEED + 2_000).to_numpy(),
-        )
-        .sort_values(["_score", "_tie_breaker"], ascending=[False, True], kind="mergesort")
+    ranked = frame.assign(_score=np.asarray(score, dtype="float64")).sort_values(
+        "_score", ascending=False, kind="mergesort"
+    ).reset_index(drop=True)
+    cells = (
+        ranked.groupby(["_score", TREATMENT_COLUMN, "visit"], sort=False, observed=True)
+        .size()
+        .reset_index(name="rows")
+        .sort_values(["_score", TREATMENT_COLUMN, "visit"], ascending=[False, True, True], kind="mergesort")
         .reset_index(drop=True)
     )
-    treatment = ranked[TREATMENT_COLUMN].to_numpy(dtype="float64")
-    outcome = ranked["visit"].to_numpy(dtype="float64")
+    group_codes, unique_scores = pd.factorize(cells["_score"], sort=False)
+    group_count = len(unique_scores)
+    treatment = cells[TREATMENT_COLUMN].to_numpy(dtype="float64")
+    outcome = cells["visit"].to_numpy(dtype="float64")
+    cell_rows = cells["rows"].to_numpy(dtype="float64")
     rng = np.random.default_rng(seed)
     estimates = []
     draws_attempted = 0
     maximum_draws = replicates * 100
     while len(estimates) < replicates and draws_attempted < maximum_draws:
         draws_attempted += 1
-        weights = rng.poisson(1.0, len(ranked)).astype("float64")
+        # The sum of independent Poisson(1) row multipliers within a cell is exactly
+        # Poisson(cell size). This makes the fixed-ranking bootstrap invariant to row order,
+        # including when equal-score rows carry different randomized outcomes.
+        weights = rng.poisson(cell_rows).astype("float64")
         treated = weights * treatment
         control = weights * (1.0 - treatment)
-        treated_count = np.cumsum(treated)
-        control_count = np.cumsum(control)
-        treated_successes = np.cumsum(treated * outcome)
-        control_successes = np.cumsum(control * outcome)
+        treated_count = np.cumsum(np.bincount(group_codes, weights=treated, minlength=group_count))
+        control_count = np.cumsum(np.bincount(group_codes, weights=control, minlength=group_count))
+        treated_successes = np.cumsum(
+            np.bincount(group_codes, weights=treated * outcome, minlength=group_count)
+        )
+        control_successes = np.cumsum(
+            np.bincount(group_codes, weights=control * outcome, minlength=group_count)
+        )
         control_rate = np.divide(
             control_successes,
             control_count,
-            out=np.zeros(len(ranked), dtype="float64"),
+            out=np.zeros(group_count, dtype="float64"),
             where=control_count != 0,
         )
-        population = np.cumsum(weights)
+        population = np.cumsum(np.bincount(group_codes, weights=weights, minlength=group_count))
         if population[-1] == 0 or treated_count[-1] == 0 or control_count[-1] == 0:
             continue
         qini = treated_successes - treated_count * control_rate
         qini[(treated_count == 0) | (control_count == 0)] = 0.0
         x = population / population[-1]
-        dx = np.diff(np.concatenate(([0.0], x)))
-        raw_auqc = float(0.5 * np.sum((np.concatenate(([0.0], qini[:-1])) + qini) * dx))
+        x = np.concatenate(([0.0], x))
+        qini = np.concatenate(([0.0], qini))
+        raw_auqc = _trapezoid_area(qini, x)
         estimates.append(raw_auqc - 0.5 * float(qini[-1]))
     if len(estimates) < replicates:
         raise ValueError("Unable to draw enough valid two-arm bootstrap replicates.")
@@ -694,12 +735,43 @@ def evaluate_uplift_models(
         "test": _frame_balance(test),
     }
     randomization = _randomization_diagnostics(train, test)
+    gate_checks = {
+        "finite_model_metrics": all(
+            math.isfinite(results[name][split]["qini_coefficient"])
+            for name in results
+            for split in ("validation", "test")
+        ),
+        "all_logistic_models_converged": all(
+            diagnostic["all_converged"]
+            for diagnostic in convergence.values()
+            if diagnostic["algorithm"] == "scaled logistic regression"
+        ),
+        "nonlinear_training_completed": convergence["s_learner_hist_gb"]["training_completed"],
+        "selected_model_ci_above_zero": selected_uncertainty["ci_lower"] > 0,
+        "covariate_balance_acceptable": all(
+            split_balance["maximum_absolute_smd"] < 0.1
+            for split_balance in balance.values()
+        ),
+        "randomization_auc_acceptable": randomization["test_roc_auc"] < 0.55,
+        "common_support_acceptable": randomization["common_support_fraction_0_05_to_0_95"] >= 0.99,
+        "test_rows_match_split": len(test) == counts["test"],
+        "selected_model_beats_random_baseline_mean": selected_beats_random,
+        "two_arms_and_outcome_classes_present_in_each_split": all(
+            _split_diagnostics(split_frame)["both_treatment_arms_present"]
+            and _split_diagnostics(split_frame)["both_outcome_classes_present"]
+            for split_frame in (train, validation, test)
+        ),
+        "selected_model_bootstrap_replicates_complete": (
+            selected_uncertainty["replicates"] == DEFAULT_BOOTSTRAP_REPLICATES
+        ),
+    }
+    gate = _gate_payload(gate_checks)
     return {
-        "artifact_schema_version": "1.1.0",
+        "artifact_schema_version": "1.2.0",
         "benchmark": "criteo-uplift-v2.1-uplift-ranking",
         "outcome": "visit",
         "metric": {
-            "curve": "Radcliffe-style cumulative Qini with local prefix arm ratio",
+            "curve": "Radcliffe-style cumulative Qini grouped by score ties; no within-tie ordering",
             "raw_area": "trapezoidal AUQC over population fraction",
             "qini_coefficient": "raw AUQC minus triangular random-targeting line area",
             "qini_per_ranked_row": "cumulative Qini divided by prefix population; not an ATE",
@@ -707,6 +779,7 @@ def evaluate_uplift_models(
             "ipw_incremental_rate": "Horvitz-Thompson/IPW prefix ATE using the observed randomized treatment fraction",
             "zero_arm_prefix_convention": "Qini is zero until both arms appear in a ranked prefix",
             "normalized": False,
+            "tie_policy": "integrate only at complete equal-score-group boundaries and linearly interpolate requested population fractions between boundaries",
         },
         "learners": results,
         "selection": {
@@ -753,36 +826,7 @@ def evaluate_uplift_models(
             "This does not identify causal retail promotion impact or Iranian market impact.",
         ],
         "gate": {
-            "finite_model_metrics": all(
-                math.isfinite(results[name][split]["qini_coefficient"])
-                for name in results
-                for split in ("validation", "test")
-            ),
-            "all_logistic_models_converged": all(
-                diagnostic["all_converged"]
-                for diagnostic in convergence.values()
-                if diagnostic["algorithm"] == "scaled logistic regression"
-            ),
-            "nonlinear_training_completed": convergence["s_learner_hist_gb"][
-                "training_completed"
-            ],
-            "selected_model_ci_above_zero": selected_uncertainty["ci_lower"] > 0,
-            "covariate_balance_acceptable": all(
-                split_balance["maximum_absolute_smd"] < 0.1
-                for split_balance in balance.values()
-            ),
-            "randomization_auc_acceptable": randomization["test_roc_auc"] < 0.55,
-            "common_support_acceptable": (
-                randomization["common_support_fraction_0_05_to_0_95"] >= 0.99
-            ),
-            "test_rows_match_split": len(test) == counts["test"],
-            "selected_model_beats_random_baseline_mean": selected_beats_random,
-            "promotion_allowed": False,
-            "reason": (
-                "Benchmark ranking gates passed; business-policy promotion remains disabled."
-                if selected_beats_random and selected_uncertainty["ci_lower"] > 0
-                else "Ranking screen failed; no learner may be promoted."
-            ),
+            **gate,
         },
         "source": {
             "dataset_page": CRITEO_UPLIFT_V21_DATASET_PAGE,

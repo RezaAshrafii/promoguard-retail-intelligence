@@ -46,6 +46,10 @@ The cumulative Qini curve shows the incremental conversions/visits obtained by t
 scored prefixes relative to withholding treatment from those prefixes. `raw AUQC` is the trapezoidal
 area under the cumulative Qini curve with population fraction on x. The reported `Qini coefficient`
 is raw AUQC minus the triangular random-targeting line area; it is not normalized by a perfect curve.
+Equal model scores are handled as one indivisible tie group: cumulative Qini is computed only at
+complete tie-group boundaries, trapezoidal area is integrated over those boundaries, and requested
+10%, 20%, and 30% points are linearly interpolated between adjacent boundaries. No arbitrary row
+order, treatment, outcome, or feature-hash tie-breaker changes the curve inside a score tie.
 We report:
 
 - model raw AUQC and Qini coefficient;
@@ -61,7 +65,15 @@ fixed-ranking bootstrap interval must also remain above zero. AUUC does not prov
 the randomized benchmark's assumptions. A perfect oracle is not reported because each person has only
 one observed outcome and the true counterfactual outcome is unavailable.
 
+The fixed-ranking bootstrap aggregates Poisson multipliers by score/treatment/outcome tie cells.
+Since a sum of independent Poisson(1) row multipliers in a cell is Poisson(cell size), this preserves
+the multiplier-bootstrap distribution while making fixed seeds invariant to source-row permutation.
+
 ## Acceptance gate
+
+Benchmark QA is successful only when every predeclared engineering check is explicitly `true`; a
+missing or unknown check counts as not passed. A successful QA status still leaves
+`promotion_allowed=false`.
 
 The phase passes only when:
 
@@ -119,9 +131,14 @@ a recommendation to spend a budget.
 
 Metric helpers now refuse empty, score-length-mismatched, non-finite, invalid-binary, and single-arm
 inputs. The Poisson bootstrap retries draws that accidentally contain no weighted treatment arm and
-reports skipped-draw accounting. The persisted artifact uses schema `1.1.0`, calls the old
+reports skipped-draw accounting. The persisted historical artifact uses schema `1.1.0`, calls the old
 "final holdout" a `post_freeze_audit_subset`, and retains the explicit warning that its parent
 development test was previously observed. The five random permutations remain calibration only.
+
+Schema `1.2.0` groups equal scores before integrating Qini, interpolates population-budget points
+between tie-group boundaries, and makes the fixed-ranking bootstrap invariant to input row order.
+It is a new metric version. Older schema `1.1.0` reports are retained unchanged and are not treated
+as directly comparable without recomputing from the same locked source and model scores.
 
 ## Phase 6.6 nonlinear benchmark
 
