@@ -22,6 +22,7 @@ type PromotionEvent = { audit_id: string; event_key: string; store_id: string; u
 type DecisionOption = { action: "repeat" | "modify" | "more_testing" | "deprioritize"; label: string; availability: string; explanation: string };
 type DecisionSupport = { recommended_action: DecisionOption["action"]; label: string; explanation: string; evidence_basis: string; options: DecisionOption[]; limitation: string };
 type ReportRecord = { report_id: string; dataset_id: string; status: string; progress: number; analysis_type?: string; result?: Summary; error?: string; created_at?: string };
+type ReportHistoryRecord = Pick<ReportRecord, "report_id" | "status" | "analysis_type" | "created_at">;
 type Summary = {
   dataset_name?: string;
   source_notes?: string[];
@@ -151,7 +152,7 @@ export default function Home() {
   const [progress, setProgress] = useState(0);
   const [reportId, setReportId] = useState<string | null>(null);
   const [active, setActive] = useState("overview");
-  const [reports, setReports] = useState<ReportRecord[]>([]);
+  const [reports, setReports] = useState<ReportHistoryRecord[]>([]);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [reportStatus, setReportStatus] = useState<string | null>(null);
 
@@ -159,7 +160,7 @@ export default function Home() {
     const operation = historyGate.begin();
     setHistoryError(null);
     try {
-      const payload = await apiJson<{ reports: ReportRecord[] }>("/v1/reports", { signal: operation.signal });
+      const payload = await apiJson<{ reports: ReportHistoryRecord[] }>("/v1/reports", { signal: operation.signal });
       if (historyGate.isCurrent(operation.id)) {
         if (!Array.isArray(payload.reports)) throw new Error("ساختار فهرست گزارش‌ها قابل خواندن نیست؛ دوباره تلاش کنید.");
         setReports(payload.reports);

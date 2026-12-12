@@ -172,6 +172,40 @@ def test_missing_local_panel_returns_not_found(client: TestClient, tmp_path: Pat
         "/v1/panels/validate", json={"input_path": str(tmp_path / "missing.csv")}
     )
     assert response.status_code == 404
+    assert str(tmp_path) not in response.text
+
+
+def test_report_history_returns_only_minimum_display_fields(client: TestClient) -> None:
+    api_module._store().put(
+        "report",
+        "rpt_private_history",
+        {
+            "report_id": "rpt_private_history",
+            "dataset_id": "private-dataset-id",
+            "analysis_type": "retail_promotion_audit",
+            "status": "failed",
+            "progress": 15,
+            "created_at": "2026-10-11T10:00:00+00:00",
+            "configuration": {"path": "C:/private/customer/data.csv"},
+            "error": "failed at C:/private/customer/data.csv",
+            "result": {"private": "payload"},
+        },
+    )
+    response = client.get("/v1/reports")
+    assert response.status_code == 200
+    listed = next(
+        item for item in response.json()["reports"]
+        if item["report_id"] == "rpt_private_history"
+    )
+    assert listed == {
+        "report_id": "rpt_private_history",
+        "analysis_type": "retail_promotion_audit",
+        "status": "failed",
+        "created_at": "2026-10-11T10:00:00+00:00",
+    }
+    assert "C:/private/customer/data.csv" not in response.text
+    assert "private-dataset-id" not in response.text
+    assert "dataset_id" not in response.text
 
 
 def test_oversized_local_panel_is_rejected_before_loading(
@@ -327,6 +361,18 @@ def test_upload_rejects_columns_that_collide_after_trimming(client: TestClient) 
 
     assert response.status_code == 400
     assert "duplicate" in response.json()["detail"].lower()
+
+
+def test_uploaded_client_filename_is_reduced_to_a_safe_basename(client: TestClient) -> None:
+    content = realistic_panel().to_csv(index=False).encode("utf-8")
+    response = client.post(
+        "/v1/datasets",
+        files={"file": (r"C:\private\customer\weekly.csv", content, "text/csv")},
+    )
+    assert response.status_code == 200
+    assert response.json()["filename"] == "weekly.csv"
+    assert "C:\\private" not in response.text
+    assert "dataset-id" not in response.text
 
 
 def test_auto_audit_without_an_eligible_event_returns_422(
