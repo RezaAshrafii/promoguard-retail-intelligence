@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pandas as pd
 
 from apps.dashboard.presentation import (
@@ -19,6 +22,7 @@ from promoguard.insights.promotion_audit import (
     AuditRecommendation,
     AuditWarning,
     CannibalizationSummary,
+    PromotionAuditResult,
     SubstitutionCandidate,
     WarningSeverity,
     audit_promotion_event,
@@ -124,6 +128,56 @@ def test_post_window_warnings_have_plain_persian_manager_copy() -> None:
     assert "چهار هفتهٔ دقیق" in by_code["INCOMPLETE_POST_WINDOW"]["معنی برای تصمیم"]
     assert by_code["POST_WINDOW_CONTAMINATED"]["سطح"] == "مسدودکننده"
     assert "پروموشن دیگری" in by_code["POST_WINDOW_CONTAMINATED"]["معنی برای تصمیم"]
+
+
+def test_warning_presentations_sort_blockers_and_include_next_action() -> None:
+    result = _result()
+    result = result.model_copy(update={"warnings": [
+        AuditWarning(code="UNKNOWN_NEW_CODE", severity=WarningSeverity.INFO, message="new source warning"),
+        AuditWarning(code="INCOMPLETE_POST_WINDOW", severity=WarningSeverity.BLOCKING, message="incomplete"),
+        AuditWarning(code="SHORT_HISTORY", severity=WarningSeverity.BLOCKING, message="short"),
+    ]})
+
+    records = warning_presentation_records(result)
+
+    assert [row["کد"] for row in records] == [
+        "INCOMPLETE_POST_WINDOW", "SHORT_HISTORY", "UNKNOWN_NEW_CODE"
+    ]
+    assert records[0]["اقدام بعدی"]
+    assert records[-1]["معنی برای تصمیم"] == "new source warning"
+    assert records[-1]["عنوان"] == "هشدار ثبت‌شده: UNKNOWN_NEW_CODE"
+
+
+def test_missing_and_partial_inventory_are_distinguished() -> None:
+    result = _result().model_copy(update={"warnings": [AuditWarning(
+        code="STOCKOUT_UNOBSERVABLE", severity=WarningSeverity.WARNING, message="source"
+    )]})
+
+    missing_column = warning_presentation_records(result, inventory_column_present=False)[0]
+    partial_column = warning_presentation_records(result, inventory_column_present=True)[0]
+
+    assert "ستون موجودی در فایل وجود ندارد" in missing_column["توضیح"]
+    assert "مقدار بعضی هفته‌های کمپین خالی است" in partial_column["توضیح"]
+
+
+def test_recorded_public_data_case_has_manager_readable_post_promotion_finding() -> None:
+    repository_root = Path(__file__).resolve().parents[2]
+    recorded = json.loads(
+        (repository_root / "reports/live-2026-09-16/promotion-audit/promotion-audit.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    result = PromotionAuditResult.model_validate(recorded)
+    records = warning_presentation_records(result, inventory_column_present=False)
+    by_code = {item["کد"]: item for item in records}
+
+    assert result.estimated_units_difference_vs_baseline.point == -57
+    assert result.estimated_units_difference_vs_baseline.lower == -127
+    assert result.estimated_units_difference_vs_baseline.upper == 13
+    assert result.post_window.mean_units == 21.75
+    assert by_code["FORWARD_BUY_RISK"]["سطح"] == "مسدودکننده"
+    assert "افت فروش پس از کمپین" in by_code["FORWARD_BUY_RISK"]["عنوان"]
+    assert "فروش افزایشی قطعی تلقی نکنید" in by_code["FORWARD_BUY_RISK"]["اقدام بعدی"]
 
 
 def test_claim_boundary_is_explicitly_non_causal_and_non_financial() -> None:

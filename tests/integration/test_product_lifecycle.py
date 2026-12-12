@@ -185,6 +185,16 @@ def test_upload_dataset_report_and_pdf_lifecycle(tmp_path: Path, monkeypatch) ->
     assert report.json()["result"]["audit"]["start_date"] == selected["start_date"]
     assert report.json()["result"]["audit"]["recommendation"] == "candidate_for_controlled_test"
     assert report.json()["result"]["decision_support"]["recommended_action"] == "more_testing"
+    warning_presentations = report.json()["result"]["warning_presentations"]
+    assert warning_presentations
+    assert warning_presentations == sorted(
+        warning_presentations,
+        key=lambda warning: (
+            {"blocking": 0, "warning": 1, "info": 2}[warning["severity"]],
+            warning["code"],
+        ),
+    )
+    assert all(warning["title"] and warning["explanation"] and warning["next_action"] for warning in warning_presentations)
     assert report.json()["result"]["dataset_name"] == "sales.csv"
     assert "dataset_path" not in report.json()["result"]
     assert report.json()["cache_hit"] is False
@@ -212,6 +222,7 @@ def test_upload_dataset_report_and_pdf_lifecycle(tmp_path: Path, monkeypatch) ->
     assert "گزارش ممیزی پروموشن" in (reader.metadata.title or "")
     extracted = "\n".join(page.extract_text() or "" for page in reader.pages)
     assert report_id in extracted
+    assert len(extracted) > 500
 
 
 def test_controlled_path_import_uses_the_same_dataset_contract(tmp_path: Path, monkeypatch) -> None:

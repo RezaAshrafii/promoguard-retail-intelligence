@@ -54,6 +54,10 @@ from promoguard.insights.promotion_audit import (
     detect_promotion_episodes,
     select_representative_event,
 )
+from promoguard.insights.warning_presentation import (
+    WarningPresentation,
+    build_warning_presentations,
+)
 from promoguard.optimization import (
     ManagerPolicyComparison,
     compare_scenarios,
@@ -62,7 +66,7 @@ from promoguard.optimization import (
 
 MAX_UPLOAD_BYTES = 120 * 1024 * 1024
 MAX_PANEL_ROWS = 1_000_000
-REPORT_RESULT_SCHEMA_VERSION = "2.3.0"
+REPORT_RESULT_SCHEMA_VERSION = "2.4.0"
 HILLSTROM_REPORT_SCHEMA_VERSION = "1.7.0"
 HILLSTROM_PDF_SCHEMA_VERSION = "9"
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -685,6 +689,14 @@ def _dashboard_summary_for_path(
         "quality": quality,
         "audit": audit.model_dump(mode="json"),
         "decision_support": build_manager_decision_support(audit).model_dump(mode="json"),
+        "warning_presentations": [
+            item.model_dump(mode="json")
+            for item in build_warning_presentations(
+                audit.warnings,
+                inventory_column_present="inventory_on_hand" in panel.columns,
+                policy=audit.policy,
+            )
+        ],
         "trend": trend_records,
         "dataset_name": dataset_name or Path(input_path).name,
         "source_notes": _source_notes(dataset_name or Path(input_path).name),
@@ -788,9 +800,11 @@ def _run_report(
         if cache_path.is_file():
             try:
                 cached = json.loads(cache_path.read_text(encoding="utf-8"))
-                if isinstance(cached, dict) and {"quality", "audit", "decision_support", "trend"} <= cached.keys():
+                if isinstance(cached, dict) and {"quality", "audit", "decision_support", "warning_presentations", "trend"} <= cached.keys():
                     PromotionAuditResult.model_validate(cached["audit"])
                     ManagerDecisionSupport.model_validate(cached["decision_support"])
+                    for warning in cached["warning_presentations"]:
+                        WarningPresentation.model_validate(warning)
                     PanelQualityResponse.model_validate(cached["quality"])
                     result = cached
                     result["dataset_name"] = str(dataset["filename"])

@@ -565,17 +565,28 @@ def _show_executive_summary(result: PromotionAuditResult) -> None:
     """Render the first screen a sales manager needs before technical details."""
     difference = result.estimated_units_difference_vs_baseline
     baseline = result.baseline_units.point
-    delta_pct = (difference.point / baseline * 100) if baseline else 0.0
+    delta_pct = (difference.point / baseline * 100) if baseline != 0 else None
     recommendation = recommendation_presentation(result.recommendation)
     status_label = "نیاز به بررسی بیشتر" if result.recommendation == "needs_more_evidence" else recommendation.title
-    status_class = "pg-kpi-warning" if result.recommendation == "needs_more_evidence" else "pg-kpi-positive"
+    status_class = (
+        "pg-kpi-positive"
+        if result.recommendation == "candidate_for_controlled_test"
+        else "pg-kpi-warning"
+        if result.recommendation == "deprioritize_and_investigate"
+        else ""
+    )
+    difference_label = (
+        f"{delta_pct:+.1f}% نسبت به خط مبنا"
+        if delta_pct is not None
+        else "درصد قابل محاسبه نیست"
+    )
     st.markdown(
         f"""
         <div class="pg-section-heading"><strong>خلاصه برای مدیر فروش</strong><span>رویداد انتخاب‌شده با قانون ثابت</span></div>
         <div class="pg-kpi-grid">
           <div class="pg-kpi"><div class="pg-kpi-label">فروش در زمان پروموشن</div><div class="pg-kpi-value">{result.observed_units:,.0f}</div><div class="pg-kpi-note">واحد فروش</div></div>
           <div class="pg-kpi"><div class="pg-kpi-label">فروش معمول در همان مدت</div><div class="pg-kpi-value">{baseline:,.0f}</div><div class="pg-kpi-note">خط مبنای قبل از رویداد</div></div>
-          <div class="pg-kpi"><div class="pg-kpi-label">تفاوت با خط مبنا</div><div class="pg-kpi-value">{difference.point:+,.0f}</div><div class="pg-kpi-note">{delta_pct:+.1f}% نسبت به خط مبنا</div></div>
+          <div class="pg-kpi"><div class="pg-kpi-label">تفاوت با خط مبنا</div><div class="pg-kpi-value">{difference.point:+,.0f}</div><div class="pg-kpi-note">{difference_label}</div></div>
           <div class="pg-kpi {status_class}"><div class="pg-kpi-label">نتیجهٔ فعلی</div><div class="pg-kpi-value">{status_label}</div><div class="pg-kpi-note">این نتیجه مجوز اجرای کمپین نیست</div></div>
         </div>
         """,
@@ -590,24 +601,29 @@ def _show_executive_summary(result: PromotionAuditResult) -> None:
         st.caption(decision.limitation)
 
 
-def _show_manager_findings(result: PromotionAuditResult) -> None:
-    warning_text = {item["کد"]: item["معنی برای تصمیم"] for item in warning_presentation_records(result)}
+def _show_manager_findings(result: PromotionAuditResult, panel: pd.DataFrame | None = None) -> None:
+    warning_records = warning_presentation_records(
+        result,
+        inventory_column_present=None if panel is None else "inventory_on_hand" in panel.columns,
+    )
     findings: list[tuple[str, str, str]] = []
+    for item in warning_records:
+        findings.append((
+            "!" if item["سطح"] == "مسدودکننده" else "i",
+            f'{item["عنوان"]} · {item["سطح"]}',
+            f'{item["توضیح"]} اقدام بعدی: {item["اقدام بعدی"]}',
+        ))
     if result.observed_units < result.baseline_units.point:
         findings.append(("!", "فروش از خط مبنا پایین‌تر است", "در این اجرا، فروش مشاهده‌شده کمتر از فروش معمول برآوردشده بوده است."))
-    else:
+    elif result.observed_units > result.baseline_units.point:
         findings.append(("✓", "فروش از خط مبنا بالاتر است", "این نشانه فقط برای اولویت‌بندی یک بررسی کنترل‌شده استفاده می‌شود."))
-    if "FORWARD_BUY_RISK" in warning_text:
-        findings.append(("!", "احتمال جابه‌جایی زمان خرید", warning_text["FORWARD_BUY_RISK"]))
-    if "STOCKOUT_UNOBSERVABLE" in warning_text:
-        findings.append(("i", "وضعیت موجودی مشخص نیست", "بدون دادهٔ موجودی، نمی‌توان فهمید افت فروش از کمبود کالا بوده یا کاهش تقاضا."))
-    if "CANNIBALIZATION_CANDIDATE" in warning_text:
-        findings.append(("!", "افت کالای هم‌دسته دیده شده", "قبل از نتیجه‌گیری دربارهٔ فروش افزایشی، کالاهای هم‌دسته باید بررسی شوند."))
+    else:
+        findings.append(("=", "فروش با خط مبنا برابر است", "اختلاف مشاهده‌شده صفر است؛ این برابری به‌تنهایی اثر پروموشن را تعیین نمی‌کند."))
     if not findings:
         findings.append(("i", "هشدار مسدودکننده‌ای ثبت نشده است", "برای تصمیم نهایی، محدودیت‌های داده همچنان باید بررسی شوند."))
     cards = "".join(
         f'<div class="pg-finding"><div class="pg-finding-icon">{icon}</div><div><strong>{title}</strong><span>{detail}</span></div></div>'
-        for icon, title, detail in findings[:4]
+        for icon, title, detail in findings
     )
     st.markdown(
         f"""
@@ -646,7 +662,7 @@ def _show_audit(
             )
         st.caption("خط مبنا تخمینی است و به‌تنهایی اثر علّی یا سود کمپین را ثابت نمی‌کند.")
     with findings_column:
-        _show_manager_findings(result)
+        _show_manager_findings(result, panel)
 
     if result.contribution_sensitivity is not None:
         sensitivity = result.contribution_sensitivity
@@ -691,7 +707,10 @@ def _show_audit(
     st.caption(cannibalization_limitation_copy(result))
 
     st.subheader("جزئیات هشدارها و محدودهٔ نتیجه")
-    warnings = warning_presentation_records(result)
+    warnings = warning_presentation_records(
+        result,
+        inventory_column_present=None if panel is None else "inventory_on_hand" in panel.columns,
+    )
     if warnings:
         st.dataframe(pd.DataFrame(warnings), hide_index=True, width="stretch")
     claim_copy, scope_copy = claim_boundary_copy()

@@ -15,6 +15,7 @@ import {
 } from "recharts";
 
 type Warning = { code: string; severity: string; message: string };
+type WarningPresentation = { code: string; severity: string; severity_label: string; title: string; explanation: string; next_action: string };
 type TrendPoint = { week_end_date: string; units: number; promotion_flag: number };
 type WindowSummary = { requested_weeks: number; observed_weeks: number; total_units: number; mean_units: number | null; promotion_weeks: number };
 type PromotionEvent = { audit_id: string; event_key: string; store_id: string; upc: string; start_date: string; end_date: string; duration_weeks: number; has_pre_promotion_history: boolean; is_representative: boolean };
@@ -54,6 +55,7 @@ type Summary = {
     cannibalization: { status: string; eligible_neighbor_count: number; limitation: string; candidates: Array<{ upc: string; focal_units_change_per_week: number | null; observed_units_change_per_week: number; limitation: string }> };
   };
   decision_support: DecisionSupport;
+  warning_presentations?: WarningPresentation[];
   trend: TrendPoint[];
 };
 
@@ -84,26 +86,6 @@ function recommendationLabel(value: string) {
   return "شواهد فعلی کافی نیست";
 }
 
-function warningLabel(code: string) {
-  const labels: Record<string, string> = {
-    OBSERVATIONAL_ONLY: "این نتیجه اثر علّی پروموشن را ثابت نمی‌کند",
-    ECONOMIC_IMPACT_UNAVAILABLE: "اطلاعات کامل هزینه و سود در فایل وجود ندارد",
-    STOCKOUT_UNOBSERVABLE: "موجودی انبار در این داده قابل مشاهده نیست",
-    FORWARD_BUY_RISK: "افت فروش پس از پروموشن نیازمند بررسی است",
-  };
-  return labels[code] ?? "این بخش از گزارش نیازمند بازبینی است";
-}
-
-function warningDetail(code: string) {
-  const details: Record<string, string> = {
-    OBSERVATIONAL_ONLY: "برای نتیجه علّی باید گروه کنترل یا آزمون معتبر داشته باشیم.",
-    ECONOMIC_IMPACT_UNAVAILABLE: "این خروجی سود، هزینه تخفیف یا حاشیه سود را محاسبه نمی‌کند.",
-    STOCKOUT_UNOBSERVABLE: "ممکن است فروش به دلیل تمام‌شدن موجودی کمتر از تقاضای واقعی ثبت شده باشد.",
-    FORWARD_BUY_RISK: "کاهش فروش بعد از رویداد می‌تواند نشانه جابه‌جایی زمان خرید باشد.",
-  };
-  return details[code] ?? "برای تصمیم نهایی، منبع داده و زمینه کسب‌وکار بررسی شود.";
-}
-
 function rationaleLabel(recommendation: string) {
   if (recommendation === "candidate_for_controlled_test") {
     return "این رویداد برای یک آزمون کنترل‌شده مناسب به نظر می‌رسد، اما هنوز اثر واقعی پروموشن جدا نشده است.";
@@ -112,6 +94,18 @@ function rationaleLabel(recommendation: string) {
     return "فروش مشاهده‌شده پایین‌تر از خط مبناست؛ قبل از هر تصمیم، موجودی، قیمت و شرایط اجرای پروموشن بررسی شود.";
   }
   return "با داده فعلی نمی‌توان درباره افزایش یا توقف پروموشن تصمیم قطعی گرفت. ابتدا کیفیت شواهد و گروه مقایسه را بهتر کنید.";
+}
+
+function warningPresentationsFor(summary: Summary): WarningPresentation[] {
+  if (summary.warning_presentations) return summary.warning_presentations;
+  return summary.audit.warnings.map((warning) => ({
+    code: warning.code,
+    severity: warning.severity,
+    severity_label: warning.severity === "blocking" ? "مسدودکننده" : warning.severity === "warning" ? "هشدار" : "اطلاع",
+    title: `هشدار ثبت‌شده: ${warning.code}`,
+    explanation: warning.message || "برای این هشدار توضیح ثبت نشده است.",
+    next_action: "جزئیات منبع و شرایط اجرای کمپین را با مسئول داده بررسی کنید.",
+  }));
 }
 
 export default function Home() {
@@ -282,6 +276,7 @@ export default function Home() {
 
   const audit = summary?.audit;
   const change = audit && audit.baseline_units.point !== 0 ? (audit.estimated_units_difference_vs_baseline.point / audit.baseline_units.point) * 100 : null;
+  const warningItems = summary ? warningPresentationsFor(summary) : [];
 
   return (
     <main className="shell">
@@ -332,15 +327,15 @@ export default function Home() {
             <section className="dashboard-grid">
               <article className="panel trend-panel"><div className="panel-heading"><div><h2>روند فروش رویداد منتخب</h2><p>فروش هفتگی همان کالا و فروشگاه؛ ناحیه رنگی دوره کمپین منتخب است</p></div><span className="legend"><i className="legend-dot blue-dot" /> فروش ثبت‌شده</span></div><div className="chart-wrap"><ResponsiveContainer width="100%" height={280}><LineChart data={chartData} margin={{ top: 14, right: 12, left: 0, bottom: 6 }}><CartesianGrid stroke="#e8edf5" vertical={false} /><XAxis dataKey="week_end_date" tickFormatter={(value) => new Intl.DateTimeFormat("fa-IR", { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(value))} tick={{ fill: "#77839a", fontSize: 11 }} axisLine={false} tickLine={false} interval="preserveStartEnd" /><YAxis tick={{ fill: "#77839a", fontSize: 11 }} axisLine={false} tickLine={false} width={45} /><Tooltip formatter={(value) => [faNumber(Number(value)), "واحد"]} labelFormatter={(label) => `هفته ${label}`} /><ReferenceArea x1={audit.start_date} x2={audit.end_date} fill="#00b6a4" fillOpacity={0.12} /><Line type="monotone" dataKey="units" stroke="#008e85" strokeWidth={3} dot={{ r: 3, fill: "#008e85", strokeWidth: 0 }} activeDot={{ r: 5 }} /></LineChart></ResponsiveContainer></div><div className="chart-caption"><span>پروموشن: {audit.start_date} تا {audit.end_date}</span><span>فروش مشاهده‌شده: {faNumber(audit.observed_units)} واحد</span></div></article>
               <article className="panel findings"><div className="panel-heading"><div><h2>شواهد و یافته‌ها</h2><p>یافته‌های همین رویداد</p></div><button className="link-button" onClick={() => setActive("promotion")}>مشاهده همه</button></div><div className="finding-list">
+                {warningItems.filter((warning) => warning.severity === "blocking").concat(warningItems.filter((warning) => warning.severity !== "blocking")).slice(0, 2).map((warning, index) => <Finding key={`${warning.code}-${index}`} tone={warning.severity === "blocking" ? "amber" : "blue"} title={warning.title} text={warning.explanation} />)}
                 <Finding tone="blue" title={audit.estimated_units_difference_vs_baseline.point > 0 ? "فروش بالاتر از خط مبنا ثبت شده" : audit.estimated_units_difference_vs_baseline.point < 0 ? "فروش پایین‌تر از خط مبنا ثبت شده" : "فروش برابر با خط مبنا ثبت شده"} text={`تفاوت ثبت‌شده ${faNumber(audit.estimated_units_difference_vs_baseline.point)} واحد است؛ علت این تفاوت هنوز اثبات نشده است.`} />
-                {audit.warnings.slice(0, 2).map((warning) => <Finding key={warning.code} tone="amber" title={warningLabel(warning.code)} text={warningDetail(warning.code)} />)}
               </div><div className="next-action"><div><strong>پیشنهاد قدم بعدی</strong><p>{summary.decision_support.explanation}</p></div><button className="secondary" onClick={() => setActive("promotion")}>باز کردن جزئیات</button></div></article>
             </section>
               <article className="panel event-strip"><div><span className="label">رویداد منتخب</span><strong>فروشگاه {audit.store_id} · کالای {audit.upc}</strong></div><div><span className="label">مدت</span><strong>{faNumber(audit.duration_weeks)} هفته</strong></div><div><span className="label">شناسه گزارش</span><strong className="mono">{reportId}</strong></div><div><span className="label">وضعیت داده</span><strong className="ready">● معتبر</strong></div></article>
           </>
         )}
         {summary && active === "readiness" && <Readiness quality={summary.quality} />}
-        {summary && audit && active === "promotion" && <><div className="report-toolbar"><span>شناسه گزارش: {reportId}</span></div><Promotion audit={audit} trend={chartData} onDownload={() => window.open(`${API_BASE}/v1/reports/${reportId}/pdf`, "_blank", "noopener,noreferrer")} /></>}
+        {summary && audit && active === "promotion" && <><div className="report-toolbar"><span>شناسه گزارش: {reportId}</span></div><Promotion audit={audit} warnings={warningItems} trend={chartData} onDownload={() => window.open(`${API_BASE}/v1/reports/${reportId}/pdf`, "_blank", "noopener,noreferrer")} /></>}
         {active === "history" && <section className="panel"><h2>گزارش‌های ذخیره‌شده</h2>{reports.length === 0 && <p>هنوز گزارشی ذخیره نشده است.</p>}{reports.map((report) => <div className="report-history-row" key={report.report_id}><span className="mono">{report.report_id}</span><span>{report.analysis_type === "randomized_experiment" ? "آزمایش با گروه کنترل" : "ممیزی خرده‌فروشی"}</span><span>{report.status === "ready" ? "آماده" : report.status === "failed" ? "نیازمند تلاش مجدد" : "در حال پردازش"}</span><a className="secondary" href={reportHref(report)}>باز کردن گزارش</a></div>)}</section>}
       </section>
     </main>
@@ -367,12 +362,12 @@ function Readiness({ quality }: { quality: Summary["quality"] }) {
 
 function Metric({ title, value, hint, good = false }: { title: string; value: string; hint: string; good?: boolean }) { return <article className="metric-card"><span>{title}</span><strong>{value}</strong><em className={good ? "positive" : "neutral"}>{hint}</em></article>; }
 
-function Promotion({ audit, trend, onDownload }: { audit: Summary["audit"]; trend: Array<TrendPoint & { label: string }>; onDownload: () => void }) {
+function Promotion({ audit, warnings, trend, onDownload }: { audit: Summary["audit"]; warnings: WarningPresentation[]; trend: Array<TrendPoint & { label: string }>; onDownload: () => void }) {
   return <>
     <div className="section-title"><div><h2>ممیزی پروموشن</h2><p>فروشگاه {audit.store_id} · کالا {audit.upc} · {audit.start_date} تا {audit.end_date}</p></div><span className="large-status amber">{recommendationLabel(audit.recommendation)}</span></div>
     <section className="audit-layout"><article className="panel"><h3>فروش این رویداد</h3><div className="audit-numbers"><Metric title="فروش مشاهده‌شده" value={faNumber(audit.observed_units)} hint="واحد" /><Metric title="خط مبنا" value={faNumber(audit.baseline_units.point)} hint={`بازه ${faNumber(audit.baseline_units.lower)} تا ${faNumber(audit.baseline_units.upper)}`} /><Metric title="تفاوت" value={faNumber(audit.estimated_units_difference_vs_baseline.point)} hint="واحد نسبت به مبنا" /></div><p className="explanation">{rationaleLabel(audit.recommendation)}</p>
       <h3>پیش از کمپین، هنگام اجرا و پس از آن</h3><div className="table-scroll"><table><thead><tr><th>دوره</th><th>هفته موجود / لازم</th><th>کل فروش</th><th>میانگین هفتگی</th></tr></thead><tbody>{([["قبل", audit.pre_window], ["حین", audit.during_window], ["بعد", audit.post_window]] as [string, WindowSummary][]).map(([label, window]) => <tr key={label}><td>{label}</td><td>{faNumber(window.observed_weeks)} / {faNumber(window.requested_weeks)}</td><td>{faNumber(window.total_units)}</td><td>{window.mean_units === null ? "نامشخص" : faNumber(window.mean_units, 1)}</td></tr>)}</tbody></table></div>
-    </article><aside className="panel"><h3>هشدارها و محدودیت‌ها</h3>{audit.warnings.map((warning) => <div className="warning-row" key={warning.code}><div><strong>{warningLabel(warning.code)}</strong><p>{warningDetail(warning.code)}</p></div></div>)}<button className="primary full" onClick={onDownload}>دریافت PDF گزارش</button></aside></section>
+    </article><aside className="panel"><h3>هشدارها و محدودیت‌ها</h3>{warnings.map((warning, index) => <div className="warning-row" key={`${warning.code}-${index}`}><div><strong>{warning.title}</strong><p>{warning.explanation}</p><small>{warning.severity_label} · {warning.next_action}</small><code>{warning.code}</code></div></div>)}<button className="primary full" onClick={onDownload}>دریافت PDF گزارش</button></aside></section>
     <section className="panel"><h3>کالاهای هم‌دسته</h3><p>{audit.cannibalization.eligible_neighbor_count === 0 ? "کالای هم‌دستهٔ واجد شرایط برای مقایسه پیدا نشد." : `${faNumber(audit.cannibalization.eligible_neighbor_count)} کالای هم‌دسته بررسی شد.`}</p>{audit.cannibalization.candidates.length === 0 ? <p>نشانه‌ای مطابق آستانهٔ این غربالگری پیدا نشد؛ این نتیجه نبود هم‌خوری فروش را اثبات نمی‌کند.</p> : <div className="table-scroll"><table><thead><tr><th>کالای کمپین</th><th>کالای هم‌دسته</th><th>تغییر هفتگی کمپین</th><th>تغییر هفتگی هم‌دسته</th><th>سطح شواهد</th></tr></thead><tbody>{audit.cannibalization.candidates.map((candidate) => <tr key={candidate.upc}><td>{audit.upc}</td><td>{candidate.upc}</td><td>{candidate.focal_units_change_per_week === null ? "نامشخص" : faNumber(candidate.focal_units_change_per_week, 1)}</td><td>{faNumber(candidate.observed_units_change_per_week, 1)}</td><td>مشاهده‌ای؛ رابطهٔ علّی اثبات نشده</td></tr>)}</tbody></table></div>}</section>
     <section className="panel"><h3>فروش هفتگی قابل بررسی</h3><div className="raw-table"><div className="raw-header"><span>هفته</span><span>فروش</span><span>وضعیت</span></div>{trend.map((point) => <div className="raw-row" key={point.week_end_date}><span>{point.week_end_date}</span><strong>{faNumber(point.units)}</strong><span>{point.promotion_flag ? "پروموشن" : "عادی"}</span></div>)}</div></section>
   </>;

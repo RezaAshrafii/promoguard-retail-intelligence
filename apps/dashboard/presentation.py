@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from promoguard.insights.promotion_audit import AuditRecommendation, PromotionAuditResult
+from promoguard.insights.warning_presentation import build_warning_presentations
 
 
 @dataclass(frozen=True)
@@ -60,35 +61,6 @@ RECOMMENDATION_PRESENTATIONS = {
     ),
 }
 
-WARNING_PRESENTATIONS = {
-    "OBSERVATIONAL_ONLY": "این مقایسه مشاهده‌ای است و اثر علّی را شناسایی نمی‌کند.",
-    "ECONOMIC_IMPACT_UNAVAILABLE": (
-        "هزینه، بودجه ترویج و اقتصاد کامل در داده نیست؛ اثر مالی قابل ادعا نیست."
-    ),
-    "STOCKOUT_UNOBSERVABLE": (
-        "فیلد موجودی در منبع وجود ندارد؛ تقاضای ازدست‌رفته بر اثر اتمام موجودی قابل تشخیص نیست."
-    ),
-    "FORWARD_BUY_RISK": (
-        "افت فروش پس از پروموشن از آستانه سیاست عبور کرده و می‌تواند نشانه جابه‌جایی زمان خرید باشد."
-    ),
-    "INCOMPLETE_POST_WINDOW": (
-        "چهار هفتهٔ دقیق پس از کمپین در فایل کامل نیست؛ برای بررسی افت فروش، دورهٔ ناقص کافی نیست."
-    ),
-    "POST_WINDOW_CONTAMINATED": (
-        "در بازهٔ بعد از کمپین، پروموشن دیگری اجرا شده و افت یا بازیابی فروش را مخدوش می‌کند."
-    ),
-    "CANNIBALIZATION_CANDIDATE": (
-        "کاهش هم‌زمان یک کالای هم‌دسته دیده شده است؛ قبل از نامیدن فروش کالا به‌عنوان تقاضای جدید، "
-        "آزمون کنترل‌شده لازم است."
-    ),
-    "CANNIBALIZATION_UNAVAILABLE": (
-        "بررسی cross-SKU در این policy یا با ستون‌های فعلی داده قابل انجام نیست."
-    ),
-}
-
-SEVERITY_LABELS = {"info": "اطلاع", "warning": "هشدار", "blocking": "مسدودکننده"}
-
-
 def demo_mode_requested(argv: Sequence[str]) -> bool:
     """Return whether Streamlit was launched with the explicit ``--demo`` app argument."""
 
@@ -135,16 +107,24 @@ def audit_event_summary(result: PromotionAuditResult) -> list[tuple[str, str]]:
     ]
 
 
-def warning_presentation_records(result: PromotionAuditResult) -> list[dict[str, str]]:
-    """Translate warning codes for Persian UI while preserving their typed identity."""
-
+def warning_presentation_records(
+    result: PromotionAuditResult, *, inventory_column_present: bool | None = None
+) -> list[dict[str, str]]:
+    """Use the shared warning catalogue and preserve source codes and severity."""
     return [
         {
-            "کد": warning.code,
-            "سطح": SEVERITY_LABELS[warning.severity.value],
-            "معنی برای تصمیم": WARNING_PRESENTATIONS.get(warning.code, warning.message),
+            "کد": item.code,
+            "سطح": item.severity_label,
+            "عنوان": item.title,
+            "توضیح": item.explanation,
+            "معنی برای تصمیم": item.explanation,
+            "اقدام بعدی": item.next_action,
         }
-        for warning in result.warnings
+        for item in build_warning_presentations(
+            result.warnings,
+            inventory_column_present=inventory_column_present,
+            policy=result.policy,
+        )
     ]
 
 

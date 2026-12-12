@@ -27,6 +27,8 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from promoguard.insights.warning_presentation import build_warning_presentations
+
 ROOT = Path(__file__).resolve().parents[2]
 FONT_DIR = ROOT / "assets" / "fonts" / "Vazirmatn"
 INK = colors.HexColor("#10222D")
@@ -67,32 +69,35 @@ def build_promotion_report_pdf(report: dict[str, Any]) -> bytes:
         pagesize=A4,
         rightMargin=18 * mm,
         leftMargin=18 * mm,
-        topMargin=17 * mm,
-        bottomMargin=17 * mm,
+        topMargin=12 * mm,
+        bottomMargin=13 * mm,
         title="PromoGuard | گزارش ممیزی پروموشن",
         author="PromoGuard",
     )
     base = getSampleStyleSheet()
     title = ParagraphStyle(
-        "PGTitle", parent=base["Title"], fontName="PromoGuardVazir-Bold", fontSize=19,
-        leading=29, textColor=INK, alignment=TA_RIGHT, spaceAfter=4,
+        "PGTitle", parent=base["Title"], fontName="PromoGuardVazir-Bold", fontSize=17,
+        leading=22, textColor=INK, alignment=TA_RIGHT, spaceAfter=2,
     )
     heading = ParagraphStyle(
-        "PGHeading", parent=base["Heading2"], fontName="PromoGuardVazir-Bold", fontSize=12,
-        leading=20, textColor=INK, alignment=TA_RIGHT, spaceBefore=8, spaceAfter=7,
+        "PGHeading", parent=base["Heading2"], fontName="PromoGuardVazir-Bold", fontSize=10,
+        leading=14, textColor=INK, alignment=TA_RIGHT, spaceBefore=4, spaceAfter=3,
     )
     body = ParagraphStyle(
-        "PGBody", parent=base["BodyText"], fontName="PromoGuardVazir", fontSize=9,
-        leading=15, textColor=INK, alignment=TA_RIGHT, spaceAfter=4,
+        "PGBody", parent=base["BodyText"], fontName="PromoGuardVazir", fontSize=8,
+        leading=11, textColor=INK, alignment=TA_RIGHT, spaceAfter=2,
     )
     small = ParagraphStyle(
-        "PGSmall", parent=body, fontSize=7.5, leading=12, textColor=MUTED,
+        "PGSmall", parent=body, fontSize=6.5, leading=8, textColor=MUTED,
+    )
+    warning_style = ParagraphStyle(
+        "PGWarning", parent=body, fontSize=5.8, leading=7.2, textColor=INK, spaceAfter=0,
     )
     header = ParagraphStyle(
         "PGTableHeader", parent=body, fontName="PromoGuardVazir-Bold", fontSize=8,
         leading=12, textColor=colors.white, alignment=TA_RIGHT,
     )
-    cell = ParagraphStyle("PGCell", parent=body, fontSize=8, leading=12)
+    cell = ParagraphStyle("PGCell", parent=body, fontSize=7, leading=9)
 
     def para(text: object, style: ParagraphStyle = body) -> Paragraph:
         return Paragraph(escape(_rtl(text)), style)
@@ -126,9 +131,12 @@ def build_promotion_report_pdf(report: dict[str, Any]) -> bytes:
     story.append(para("خلاصه مدیریتی", heading))
     baseline = (audit.get("baseline_units") or {}).get("point")
     difference = (audit.get("estimated_units_difference_vs_baseline") or {}).get("point")
+    difference_interval = audit.get("estimated_units_difference_vs_baseline") or {}
     kpis = [
         [para("فروش مشاهده‌شده", header), para("خط مبنای برآوردی", header), para("تفاوت با مبنا", header)],
         [para(f"{_number(audit.get('observed_units'), 0)} واحد", cell), para(f"{_number(baseline, 1)} واحد", cell), para(f"{_number(difference, 1)} واحد", cell)],
+        [para("—", cell), para("روش: " + str(audit.get("baseline_model", "ثبت‌نشده")), cell),
+         para(f"بازه تفاوت: {_number(difference_interval.get('lower'), 1)} تا {_number(difference_interval.get('upper'), 1)} واحد", cell)],
     ]
     story.append(Table(kpis, colWidths=[56 * mm] * 3, style=TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), INK), ("BACKGROUND", (0, 1), (-1, 1), PALE),
@@ -160,20 +168,28 @@ def build_promotion_report_pdf(report: dict[str, Any]) -> bytes:
         ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
     ])))
 
-    warning_copy = {
-        "OBSERVATIONAL_ONLY": "مقایسه مشاهده‌ای است و اثر علّی را شناسایی نمی‌کند.",
-        "ECONOMIC_IMPACT_UNAVAILABLE": "هزینه و حاشیه سود کامل در داده نیست؛ سود خالص قابل محاسبه نیست.",
-        "STOCKOUT_UNOBSERVABLE": "وضعیت موجودی در داده ثبت نشده است.",
-        "FORWARD_BUY_RISK": "افت فروش پس از رویداد نیازمند بررسی است و به‌تنهایی جابه‌جایی خرید را ثابت نمی‌کند.",
-        "INCOMPLETE_POST_WINDOW": "چهار هفته دقیق پس از رویداد در فایل کامل نیست.",
-        "POST_WINDOW_CONTAMINATED": "پروموشن دیگری بازه پس از رویداد را مخدوش می‌کند.",
-        "CANNIBALIZATION_CANDIDATE": "هم‌حرکتی کالای هم‌دسته فقط یک نشانه مشاهده‌ای است، نه اثبات جایگزینی.",
-    }
     story.append(para("هشدارها و محدودیت‌ها", heading))
-    warnings = audit.get("warnings") or []
-    if warnings:
-        for item in warnings:
-            story.append(para(f"• {warning_copy.get(item.get('code'), item.get('code', 'نیازمند بررسی'))}", body))
+    warning_records = result.get("warning_presentations")
+    if warning_records is None:
+        warning_records = [
+            item.model_dump(mode="json")
+            for item in build_warning_presentations(
+                audit.get("warnings") or [],
+                inventory_column_present="inventory_on_hand" in quality.get("columns", []),
+                policy=audit.get("policy"),
+            )
+        ]
+    if warning_records:
+        for item in warning_records:
+            story.append(para(
+                f"• {item.get('title', 'هشدار ثبت‌شده')} · {item.get('severity_label', item.get('severity', 'نامشخص'))}",
+                warning_style,
+            ))
+            story.append(para(
+                f"{item.get('explanation', item.get('message', item.get('code', 'نیازمند بررسی')))} "
+                f"اقدام پیشنهادی: {item.get('next_action', 'جزئیات منبع و شرایط اجرا را بررسی کنید.')}",
+                warning_style,
+            ))
     else:
         story.append(para("هشدار مشخصی از فهرست این ممیزی ثبت نشده است؛ این به معنی اثبات سود یا اثر علّی نیست.", body))
     story.append(Spacer(1, 2 * mm))
