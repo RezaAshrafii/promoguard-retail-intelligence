@@ -1,0 +1,84 @@
+{
+  "schema_version": "1.0.0",
+  "source_commit": "6b03cf0c7b95aba1fecd100dc3b3a3d39eb137d7",
+  "dirty": true,
+  "dirty_files_at_run": [
+    ".github/workflows/ci.yml",
+    "tests/unit/test_royesh_submission_consistency.py"
+  ],
+  "run_date_local": "2026-12-12",
+  "dataset_runs": [
+    {
+      "name": "dunnhumby Breakfast at the Frat (freshly ingested public sample)",
+      "source_sha256": "61b1d77dd6d9298fed204cc231f2b853a4c7f79376cfc30231646e1e51d0daba",
+      "weekly_panel_sha256": "358fc77714e727cdaaa8a75592f2d4550bba514f233fb88eec42a582b5a2e2d4",
+      "rows": 524950,
+      "series": 3909,
+      "promotion_rows": 149386,
+      "discovered_events": 49384,
+      "selected_event": "store=23345; sku=2840004768; start=2010-01-13",
+      "policy_version": "1.1.0",
+      "observed_units": 128.0,
+      "baseline": {"point": 185.0, "lower": 115.0, "upper": 255.0},
+      "difference_observed_minus_baseline": {"point": -57.0, "lower": -127.0, "upper": 13.0},
+      "recommendation": "needs_more_evidence",
+      "warning_codes": [
+        "OBSERVATIONAL_ONLY",
+        "ECONOMIC_IMPACT_UNAVAILABLE",
+        "STOCKOUT_UNOBSERVABLE",
+        "FORWARD_BUY_RISK"
+      ]
+    },
+    {
+      "name": "Complete Journey public benchmark (derived weekly product series; display dates synthetic)",
+      "source_sha256": "324288a8811c4ed86e85415fdee36f3692582e2cc9dd87866c0e333df237f782",
+      "rows": 102,
+      "series": 1,
+      "promotion_rows": 17,
+      "episodes": 2,
+      "selected_event": "ALL_STORES; sku=908846; start=2011-05-15; end=2011-07-03",
+      "observed_units": 367.0,
+      "baseline": {"point": 360.0, "lower": 120.0, "upper": 600.0},
+      "difference_observed_minus_baseline": {"point": 7.0, "lower": -233.0, "upper": 247.0},
+      "recommendation": "needs_more_evidence",
+      "api_testclient_lifecycle": {
+        "report_status": "ready",
+        "pdf_http_status": 200,
+        "pdf_content_type": "application/pdf",
+        "pdf_bytes": 36558,
+        "pdf_pages": 1,
+        "history_contains_report": true,
+        "identical_repeat_cache_hit": true,
+        "isolated_runtime": true
+      }
+    }
+  ],
+  "checks": [
+    {"name": "dunnhumby raw validation", "status": "passed", "details": "524950 rows; no invalid identifiers or grain duplicates; 23 missing PRICE and 185 missing BASE_PRICE retained as missing"},
+    {"name": "fresh reproducible ingest and panel validation", "status": "passed", "details": "524950 panel rows; zero duplicate store/SKU/week grains; four duplicate store lookup keys collapsed by documented ingest"},
+    {"name": "direct promotion audit", "status": "passed", "details": "reproduced the recorded event estimate and warning codes"},
+    {"name": "phase-4 smoke", "status": "passed", "details": "health, quality, event discovery and audit on the fresh 524950-row panel"},
+    {"name": "API report/PDF/history/cache lifecycle", "status": "passed", "details": "FastAPI TestClient; isolated temporary runtime; no external network; not a browser or deployed service test"},
+    {"name": "Python test suite", "status": "passed", "details": "329 passed; 1 Starlette/httpx deprecation warning"},
+    {"name": "Ruff", "status": "passed", "details": "one import-order defect found and fixed in the S01 consistency test"},
+    {"name": "compileall and pip check", "status": "passed"},
+    {"name": "frontend lint, unit tests, typecheck, production build", "status": "passed", "details": "14 unit tests; Node v24.1.0 runtime"},
+    {"name": "coverage threshold, Bandit, pip-audit", "status": "not_run", "details": "pytest-cov, bandit and pip-audit are not installed in the current Python environment"},
+    {"name": "supported Python runtime", "status": "blocked", "details": "current interpreter is Python 3.13.3; project supports 3.11 and 3.12; installed launcher did not provide a usable supported interpreter"},
+    {"name": "real browser without route mocks", "status": "not_run", "details": "API lifecycle was exercised with TestClient only; this evidence does not claim browser-to-server E2E"}
+  ],
+  "limitations": [
+    "Both inputs are public research/benchmark data, not a participating company's POS export.",
+    "The estimates are observational comparisons, not identified causal promotion effects.",
+    "Neither dataset supports verified margin, COGS, inventory availability, stockout timing, or profit calculations.",
+    "A decision of needs_more_evidence is the measured application result; it is not a business recommendation to repeat or stop the campaign.",
+    "Complete Journey display dates are synthetic and cannot establish real calendar seasonality.",
+    "No public service was deployed and no customer data was processed."
+  ],
+  "evidence_links": [
+    "docs/data-acquisition.md",
+    "docs/evaluation-protocol.md",
+    "docs/limitations.md",
+    "reports/phase-04/demo-smoke.json"
+  ]
+}
