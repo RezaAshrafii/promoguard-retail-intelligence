@@ -9,7 +9,10 @@ from pathlib import Path
 import pytest
 
 from apps.api.storage import PilotStore, RuntimeOwnershipLock
-from tools.runtime_backup import create_backup, restore_backup
+from tools import runtime_backup
+
+create_backup = runtime_backup.create_backup
+restore_backup = runtime_backup.restore_backup
 
 
 def _sample_runtime(root: Path) -> None:
@@ -91,6 +94,28 @@ def test_restore_rejects_traversal_and_existing_destination(tmp_path: Path) -> N
     existing.mkdir()
     with pytest.raises(FileExistsError):
         restore_backup(archive, existing)
+
+
+def test_restore_does_not_replace_destination_created_during_extraction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = tmp_path / "runtime"
+    _sample_runtime(runtime)
+    archive = tmp_path / "runtime.zip"
+    create_backup(runtime, archive)
+    destination = tmp_path / "raced-destination"
+    publish = runtime_backup._publish_directory_no_replace
+
+    def create_competing_destination(staging: Path, target: Path) -> None:
+        target.mkdir()
+        (target / "owner-file.txt").write_text("keep", encoding="utf-8")
+        publish(staging, target)
+
+    monkeypatch.setattr(runtime_backup, "_publish_directory_no_replace", create_competing_destination)
+    with pytest.raises(FileExistsError):
+        restore_backup(archive, destination)
+    assert (destination / "owner-file.txt").read_text(encoding="utf-8") == "keep"
+    assert not (destination / "pilot.sqlite").exists()
 
 
 def test_backup_refuses_runtime_symlinks_and_output_inside_runtime(tmp_path: Path) -> None:

@@ -7,11 +7,14 @@ directory; this tool never merges with or overwrites an existing runtime.
 from __future__ import annotations
 
 import argparse
+import ctypes
+import errno
 import hashlib
 import json
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 import zipfile
 from contextlib import closing
@@ -85,6 +88,29 @@ def _sqlite_snapshot(source: Path, destination: Path) -> None:
         destination_db,
     ):
         source_db.backup(destination_db)
+
+
+def _publish_directory_no_replace(staging: Path, target: Path) -> None:
+    """Atomically publish a directory only if its destination is still absent."""
+    if os.name == "nt":
+        # Windows rename refuses an existing destination, including an empty directory.
+        os.rename(staging, target)
+        return
+    if sys.platform.startswith("linux"):
+        libc = ctypes.CDLL(None, use_errno=True)
+        renameat2 = getattr(libc, "renameat2", None)
+        if renameat2 is None:
+            raise RuntimeError("Atomic no-replace directory publication is unavailable")
+        renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        renameat2.restype = ctypes.c_int
+        result = renameat2(-100, os.fsencode(staging), -100, os.fsencode(target), 1)
+        if result != 0:
+            error_number = ctypes.get_errno()
+            if error_number == errno.ENOSYS:
+                raise RuntimeError("Atomic no-replace directory publication is unavailable")
+            raise OSError(error_number, os.strerror(error_number), str(target))
+        return
+    raise RuntimeError("Safe atomic restore is supported only on Windows and Linux")
 
 
 def create_backup(runtime_root: Path, output: Path, *, max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES) -> dict[str, Any]:
@@ -256,9 +282,7 @@ def restore_backup(archive: Path, destination: Path, *, max_total_bytes: int = D
                             sink.write(block)
                     if size != entry["bytes"] or digest.hexdigest() != entry["sha256"]:
                         raise ValueError(f"Backup checksum failed for {entry['path']}")
-            if os.path.lexists(target):
-                raise FileExistsError(f"Restore destination appeared during restore: {target}")
-            os.replace(staging, target)
+            _publish_directory_no_replace(staging, target)
             return {"restored_to": str(target), "files": len(entries)}
     finally:
         # TemporaryDirectory only removes its own uniquely created scratch tree.
