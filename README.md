@@ -3,6 +3,8 @@
 Evidence-aware retail promotion auditing: real-data validation, time-aware forecast comparison,
 observational diagnostics, FastAPI contracts, and a Persian Streamlit review flow.
 
+> **Current Park-review package:** [Persian technical brief and evidence index](submission/royesh-1405/README.fa.md). Older Park drafts under `submission/park-application-1405/` describe the September 2026 handoff and must not be treated as the current application.
+
 > Did sales during a promotion differ from a transparent forecast baseline enough to justify a
 > controlled test—or should the system abstain?
 
