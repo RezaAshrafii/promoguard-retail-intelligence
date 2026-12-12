@@ -1,6 +1,7 @@
 """Thin FastAPI adapter for deterministic PromoGuard domain services."""
 
 import hashlib
+import ipaddress
 import json
 import logging
 import math
@@ -16,8 +17,9 @@ from uuid import uuid4
 import pandas as pd
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from apps.api.contracts import (
     AuditRequest,
@@ -82,6 +84,35 @@ UPLOAD_ROOT = RUNTIME_ROOT / "datasets"
 REPORT_ROOT = RUNTIME_ROOT / "reports"
 LOGGER = logging.getLogger(__name__)
 _RUNTIME_LOCK: RuntimeOwnershipLock | None = None
+
+
+class LocalDemoOnlyMiddleware:
+    """Reject network peers outside loopback while this API is a local demo."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            client = scope.get("client")
+            host = client[0] if client else ""
+            try:
+                address = ipaddress.ip_address(host)
+                if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+                    address = address.ipv4_mapped
+                is_local = address.is_loopback
+            except ValueError:
+                # Starlette's in-process test client uses this non-network peer name.
+                is_local = host == "testclient"
+            if not is_local:
+                response = JSONResponse(
+                    status_code=404,
+                    content={"detail": "PromoGuard API is available only on this device."},
+                    headers={"Cache-Control": "no-store"},
+                )
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
 def _contains_only_finite_json_values(value: object) -> bool:
@@ -430,6 +461,7 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
+app.add_middleware(LocalDemoOnlyMiddleware)
 
 
 @app.get("/health")

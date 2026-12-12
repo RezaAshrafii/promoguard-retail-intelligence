@@ -17,6 +17,19 @@ def test_health_endpoint() -> None:
     assert version("promoguard-ai") == __version__
 
 
+def test_api_rejects_non_loopback_peers_on_health_and_local_path_routes() -> None:
+    client = TestClient(app, client=("198.51.100.24", 56123))
+
+    health = client.get("/health")
+    path_import = client.post(
+        "/v1/datasets/import-path", json={"input_path": "C:/private/sales.csv"}
+    )
+
+    assert health.status_code == 404
+    assert path_import.status_code == 404
+    assert "C:/private" not in path_import.text
+
+
 def test_readiness_endpoint_checks_durable_storage() -> None:
     response = TestClient(app).get("/ready")
 

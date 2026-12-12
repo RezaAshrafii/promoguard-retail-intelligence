@@ -23,8 +23,9 @@ uvicorn apps.api.main:app --reload --host 127.0.0.1
 
 OpenAPI UI: `http://127.0.0.1:8000/docs`
 
-This is a local demonstration API, not a public Internet service. Filesystem-path requests are
-resolved and restricted to the configured local `data/` root; paths outside it return `403`.
+This is a local demonstration API, not a public Internet service. The API rejects non-loopback
+network peers, including for health checks and local-path routes. Filesystem-path requests are
+also resolved and restricted to the configured local `data/` root; paths outside it return `403`.
 
 | Method | Path | Purpose |
 |---|---|---|
