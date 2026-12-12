@@ -1,5 +1,10 @@
 # Park Submission Agent Handoff
 
+> **Historical handoff notice — 2026-12-12:** The Park submission dates, blockers, package order,
+> and status statements below describe the September 2026 submission sprint and are no longer current.
+> Use the Phase 8 status and evidence in `ROADMAP.md` as the repository's current development state.
+> Do not treat this file's old deadlines or team-status block as current instructions.
+
 This file is the machine-readable and human-readable continuation contract for any coding agent
 working on the University of Tehran Science and Technology Park submission. It must be usable
 without access to the original chat history.
