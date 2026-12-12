@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator, model_validator
 
 from promoguard.data.grain import normalize_required_identifiers
 from promoguard.data.panel import (
@@ -85,9 +85,15 @@ class AuditWarning(BaseModel):
 class EstimateInterval(BaseModel):
     """Point estimate and uncertainty bounds in units."""
 
-    point: float
-    lower: float
-    upper: float
+    point: FiniteFloat
+    lower: FiniteFloat
+    upper: FiniteFloat
+
+    @model_validator(mode="after")
+    def validate_bound_order(self) -> EstimateInterval:
+        if not self.lower <= self.point <= self.upper:
+            raise ValueError("estimate interval must satisfy lower <= point <= upper")
+        return self
 
 
 class WindowSummary(BaseModel):
@@ -95,8 +101,8 @@ class WindowSummary(BaseModel):
 
     requested_weeks: int
     observed_weeks: int
-    total_units: float
-    mean_units: float | None
+    total_units: FiniteFloat
+    mean_units: FiniteFloat | None
     promotion_weeks: int
 
 
@@ -106,16 +112,16 @@ class SubstitutionCandidate(BaseModel):
     upc: str
     description: str | None
     category: str
-    pre_mean_units: float
-    during_mean_units: float
-    during_to_pre_ratio: float
-    observed_units_change_per_week: float
-    estimated_units_decline: float
+    pre_mean_units: FiniteFloat
+    during_mean_units: FiniteFloat
+    during_to_pre_ratio: FiniteFloat
+    observed_units_change_per_week: FiniteFloat
+    estimated_units_decline: FiniteFloat
     pre_weeks: int
     during_weeks: int
     focal_pre_mean_units: float | None
-    focal_during_mean_units: float
-    focal_units_change_per_week: float | None
+    focal_during_mean_units: FiniteFloat
+    focal_units_change_per_week: FiniteFloat | None
     focal_pre_weeks: int
     focal_during_weeks: int
     evidence_level: Literal["descriptive_observational_screen"] = (
@@ -137,7 +143,7 @@ class CannibalizationSummary(BaseModel):
 class ContributionAssumption(BaseModel):
     """User-approved sensitivity input; it is not an observed financial field."""
 
-    amount_per_incremental_unit: float = Field(allow_inf_nan=False)
+    amount_per_incremental_unit: FiniteFloat
     currency: str = Field(min_length=3, max_length=3, pattern=r"^[A-Z]{3}$")
     source: str = Field(min_length=1)
 
@@ -179,15 +185,15 @@ class PromotionAuditResult(BaseModel):
     policy: AuditPolicy
     baseline_model: str
     history_weeks: int
-    observed_units: float
+    observed_units: FiniteFloat
     baseline_units: EstimateInterval
     estimated_units_difference_vs_baseline: EstimateInterval
     contribution_sensitivity: ContributionSensitivity | None
     pre_window: WindowSummary
     during_window: WindowSummary
     post_window: WindowSummary
-    pre_to_reference_ratio: float | None
-    post_to_pre_ratio: float | None
+    pre_to_reference_ratio: FiniteFloat | None
+    post_to_pre_ratio: FiniteFloat | None
     cannibalization: CannibalizationSummary
     recommendation: AuditRecommendation
     recommendation_scope: str

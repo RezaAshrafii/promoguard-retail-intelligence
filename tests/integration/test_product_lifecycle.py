@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import math
 from io import BytesIO
 from pathlib import Path
 
@@ -121,6 +123,48 @@ def test_corrupt_cache_is_recomputed_without_changing_result():
     assert after["result"] == before["result"]
 
 
+def test_cache_rejects_json_valid_but_semantically_invalid_result_variants():
+    client = TestClient(app)
+    dataset = upload_fixture(client).json()
+    created = client.post("/v1/reports", json={"dataset_id": dataset["dataset_id"]}).json()
+    baseline_report = client.get(f"/v1/reports/{created['report_id']}").json()
+    assert baseline_report["status"] == "ready", baseline_report.get("error")
+    cache_path = next((api_module.REPORT_ROOT / "cache").glob("*.json"))
+    valid_envelope = json.loads(cache_path.read_text(encoding="utf-8"))
+    cache_key = cache_path.stem
+
+    def invalidate_trend(envelope):
+        envelope["result"]["trend"] = "not-an-array"
+
+    def reverse_difference_interval(envelope):
+        envelope["result"]["audit"]["estimated_units_difference_vs_baseline"]["lower"] = 10000
+
+    def contradict_decision(envelope):
+        envelope["result"]["decision_support"]["label"] = "این گزارش تکرار را قطعی می‌داند"
+
+    def switch_auto_selected_event(envelope):
+        envelope["result"]["audit"]["upc"] = "wrong-sku"
+        envelope["metadata"]["resolved_event"]["upc"] = "wrong-sku"
+
+    for mutate in (
+        invalidate_trend,
+        reverse_difference_interval,
+        contradict_decision,
+        switch_auto_selected_event,
+    ):
+        tampered = json.loads(json.dumps(valid_envelope))
+        mutate(tampered)
+        tampered["metadata"]["result_sha256"] = api_module._retail_result_hash(tampered["result"])
+        cache_path.write_text(json.dumps(tampered, ensure_ascii=False), encoding="utf-8")
+        created = client.post("/v1/reports", json={"dataset_id": dataset["dataset_id"]}).json()
+        report = client.get(f"/v1/reports/{created['report_id']}").json()
+        assert report["status"] == "ready"
+        assert report["cache_hit"] is False
+        assert report["result"] == baseline_report["result"]
+        valid_envelope = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert cache_path.stem == cache_key
+
+
 def test_report_cache_key_separates_source_and_selected_event() -> None:
     first = {"store_id": "1", "upc": "10", "start_date": "2024-01-01"}
     other_event = {"store_id": "1", "upc": "10", "start_date": "2024-02-01"}
@@ -134,6 +178,32 @@ def test_report_cache_key_separates_source_and_selected_event() -> None:
     assert api_module._report_cache_key("a" * 64, first) != api_module._report_cache_key(
         "b" * 64, first
     )
+    assert api_module._report_cache_key("a" * 64, first, selection_mode="manual") != (
+        api_module._report_cache_key("a" * 64, first, selection_mode="automatic_representative")
+    )
+
+
+def test_report_cache_policy_hash_includes_full_policy_contents(monkeypatch):
+    client = TestClient(app)
+    dataset = upload_fixture(client).json()
+    initial = client.post("/v1/reports", json={"dataset_id": dataset["dataset_id"]}).json()
+    initial_report = client.get(f"/v1/reports/{initial['report_id']}").json()
+    assert initial_report["status"] == "ready"
+    first = api_module._report_cache_key("a" * 64, None)
+    changed = api_module.DEFAULT_AUDIT_POLICY.model_copy(
+        update={"forward_buy_ratio_threshold": 0.75}
+    )
+    monkeypatch.setattr(api_module, "DEFAULT_AUDIT_POLICY", changed)
+    assert api_module._report_cache_key("a" * 64, None) != first
+    rerun = client.post("/v1/reports", json={"dataset_id": dataset["dataset_id"]}).json()
+    rerun_report = client.get(f"/v1/reports/{rerun['report_id']}").json()
+    assert rerun_report["status"] == "ready"
+    assert rerun_report["cache_hit"] is False
+    assert rerun_report["result"]["audit"]["policy"]["version"] == (
+        initial_report["result"]["audit"]["policy"]["version"]
+    )
+    with pytest.raises(ValueError):
+        api_module._stable_json_bytes({"non_finite": math.nan})
 
 
 def test_upload_dataset_report_and_pdf_lifecycle(tmp_path: Path, monkeypatch) -> None:
@@ -223,6 +293,16 @@ def test_upload_dataset_report_and_pdf_lifecycle(tmp_path: Path, monkeypatch) ->
     extracted = "\n".join(page.extract_text() or "" for page in reader.pages)
     assert report_id in extracted
     assert len(extracted) > 500
+    initial_pdf_paths = list((api_module.REPORT_ROOT).glob(f"{report_id}-retail-v*.pdf"))
+    assert len(initial_pdf_paths) == 1
+    persisted = api_module._report_record(report_id)
+    persisted["result"]["source_notes"].append("pdf rendering version check")
+    api_module._save_report(persisted)
+    refreshed_pdf = client.get(f"/v1/reports/{report_id}/pdf")
+    assert refreshed_pdf.status_code == 200
+    refreshed_paths = list((api_module.REPORT_ROOT).glob(f"{report_id}-retail-v*.pdf"))
+    assert len(refreshed_paths) == 2
+    assert refreshed_pdf.content != pdf.content
 
 
 def test_controlled_path_import_uses_the_same_dataset_contract(tmp_path: Path, monkeypatch) -> None:

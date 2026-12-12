@@ -31,6 +31,7 @@ from apps.api.contracts import (
     ReportCreateRequest,
     ReportResponse,
 )
+from apps.api.report_validation import validate_retail_report_result
 from apps.api.storage import PilotStore
 from promoguard import __version__
 from promoguard.data.intake import assess_partner_intake
@@ -44,7 +45,6 @@ from promoguard.experiments.hillstrom import (
     sha256_file as hillstrom_sha256_file,
 )
 from promoguard.insights.decision_support import (
-    ManagerDecisionSupport,
     build_manager_decision_support,
 )
 from promoguard.insights.promotion_audit import (
@@ -54,10 +54,7 @@ from promoguard.insights.promotion_audit import (
     detect_promotion_episodes,
     select_representative_event,
 )
-from promoguard.insights.warning_presentation import (
-    WarningPresentation,
-    build_warning_presentations,
-)
+from promoguard.insights.warning_presentation import build_warning_presentations
 from promoguard.optimization import (
     ManagerPolicyComparison,
     compare_scenarios,
@@ -66,7 +63,10 @@ from promoguard.optimization import (
 
 MAX_UPLOAD_BYTES = 120 * 1024 * 1024
 MAX_PANEL_ROWS = 1_000_000
-REPORT_RESULT_SCHEMA_VERSION = "2.4.0"
+REPORT_RESULT_SCHEMA_VERSION = "2.5.0"
+RETAIL_ANALYSIS_LOGIC_VERSION = "2.0.0"
+RETAIL_CACHE_ENVELOPE_VERSION = "1"
+PROMOTION_PDF_SCHEMA_VERSION = "3"
 HILLSTROM_REPORT_SCHEMA_VERSION = "1.7.0"
 HILLSTROM_PDF_SCHEMA_VERSION = "9"
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -703,23 +703,63 @@ def _dashboard_summary_for_path(
     }
 
 
-def _report_cache_key(dataset_sha256: str, selected_event: dict[str, object] | None) -> str:
+def _report_cache_key(
+    dataset_sha256: str,
+    selected_event: dict[str, object] | None,
+    *,
+    selection_mode: str = "manual",
+) -> str:
     """Isolate cached analytics by exact source bytes, campaign and logic versions."""
     event_for_key = selected_event or {}
     normalized_event = {
         key: value.isoformat() if hasattr(value, "isoformat") else value
         for key, value in event_for_key.items()
     }
+    policy_bytes = json.dumps(
+        DEFAULT_AUDIT_POLICY.model_dump(mode="json"),
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
     cache_identity = {
         "dataset_sha256": dataset_sha256,
         "selected_event": normalized_event,
+        "selection_mode": selection_mode,
         "product_version": __version__,
-        "audit_policy": DEFAULT_AUDIT_POLICY.version,
+        "analysis_logic_version": RETAIL_ANALYSIS_LOGIC_VERSION,
+        "audit_policy_sha256": hashlib.sha256(policy_bytes).hexdigest(),
         "result_schema": REPORT_RESULT_SCHEMA_VERSION,
+        "cache_envelope_version": RETAIL_CACHE_ENVELOPE_VERSION,
+        "analysis_type": "promotion_audit",
     }
     return hashlib.sha256(
-        json.dumps(cache_identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        json.dumps(cache_identity, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     ).hexdigest()
+
+
+def _normalized_event(event: dict[str, object] | None) -> dict[str, object] | None:
+    if event is None:
+        return None
+    return {
+        key: (
+            value.date().isoformat()
+            if isinstance(value, datetime)
+            else value.isoformat()
+            if hasattr(value, "isoformat")
+            else value
+        )
+        for key, value in event.items()
+    }
+
+
+def _stable_json_bytes(payload: object) -> bytes:
+    return json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+
+
+def _retail_result_hash(result: dict[str, object]) -> str:
+    return hashlib.sha256(_stable_json_bytes(result)).hexdigest()
 
 
 @app.post("/v1/dashboard/summary")
@@ -794,41 +834,107 @@ def _run_report(
         source = Path(str(dataset["path"]))
         if hashlib.sha256(source.read_bytes()).hexdigest() != dataset["sha256"]:
             raise ValueError("فایل ذخیره‌شده تغییر کرده است؛ نسخهٔ مجاز را دوباره بارگذاری کنید.")
-        cache_key = _report_cache_key(str(dataset["sha256"]), selected_event)
+        selection_mode = "manual" if selected_event is not None else "automatic_representative"
+        resolved_request = selected_event or select_representative_event(
+            _load_valid_panel(str(source))
+        )
+        requested_event = _normalized_event(resolved_request)
+        cache_key = _report_cache_key(
+            str(dataset["sha256"]), requested_event, selection_mode=selection_mode
+        )
         cache_path = REPORT_ROOT / "cache" / f"{cache_key}.json"
         result = None
         if cache_path.is_file():
             try:
                 cached = json.loads(cache_path.read_text(encoding="utf-8"))
-                if isinstance(cached, dict) and {"quality", "audit", "decision_support", "warning_presentations", "trend"} <= cached.keys():
-                    PromotionAuditResult.model_validate(cached["audit"])
-                    ManagerDecisionSupport.model_validate(cached["decision_support"])
-                    for warning in cached["warning_presentations"]:
-                        WarningPresentation.model_validate(warning)
-                    PanelQualityResponse.model_validate(cached["quality"])
-                    result = cached
-                    result["dataset_name"] = str(dataset["filename"])
-                    result["source_notes"] = _source_notes(str(dataset["filename"]))
+                if isinstance(cached, dict) and isinstance(cached.get("metadata"), dict):
+                    metadata = cached["metadata"]
+                    cached_result = cached.get("result")
+                    resolved_event = metadata.get("resolved_event")
+                    if (
+                        metadata.get("cache_key") == cache_key
+                        and metadata.get("dataset_sha256") == dataset["sha256"]
+                        and metadata.get("analysis_type") == "promotion_audit"
+                        and metadata.get("analysis_logic_version") == RETAIL_ANALYSIS_LOGIC_VERSION
+                        and metadata.get("policy_sha256") == hashlib.sha256(
+                            _stable_json_bytes(DEFAULT_AUDIT_POLICY.model_dump(mode="json"))
+                        ).hexdigest()
+                        and metadata.get("result_schema") == REPORT_RESULT_SCHEMA_VERSION
+                        and metadata.get("cache_envelope_version") == RETAIL_CACHE_ENVELOPE_VERSION
+                        and metadata.get("selection_mode") == selection_mode
+                        and metadata.get("requested_event") == requested_event
+                        and metadata.get("resolved_event") == requested_event
+                        and isinstance(cached_result, dict)
+                        and metadata.get("result_sha256") == _retail_result_hash(cached_result)
+                    ):
+                        resolved_identity = (
+                            {
+                                "store_id": cached_result["audit"]["store_id"],
+                                "upc": cached_result["audit"]["upc"],
+                                "start_date": cached_result["audit"]["start_date"],
+                            }
+                            if isinstance(cached_result.get("audit"), dict)
+                            else None
+                        )
+                        if resolved_event == resolved_identity:
+                            result = validate_retail_report_result(
+                                cached_result,
+                                expected_event=resolved_identity,
+                                expected_dataset_name=str(dataset["filename"]),
+                            ).model_dump(mode="json")
                     report["cache_hit"] = True
+                if result is None:
+                    report["cache_hit"] = False
             except (OSError, ValueError, TypeError):
                 result = None
         if result is None:
             result = _dashboard_summary_for_path(
-                str(dataset["path"]), selected_event, str(dataset["filename"])
+                str(dataset["path"]), resolved_request, str(dataset["filename"])
             )
+            validated = validate_retail_report_result(
+                result,
+                expected_event=resolved_request,
+                expected_dataset_name=str(dataset["filename"]),
+            )
+            result = validated.model_dump(mode="json")
+            resolved_event = {
+                "store_id": validated.audit.store_id,
+                "upc": validated.audit.upc,
+                "start_date": validated.audit.start_date.isoformat(),
+            }
             cache_path.parent.mkdir(parents=True, exist_ok=True)
-            temporary_cache_path = cache_path.with_name(f"{cache_key}.{report_id}.tmp")
-            temporary_cache_path.write_text(
-                json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
-            os.replace(temporary_cache_path, cache_path)
+            policy_sha256 = hashlib.sha256(
+                _stable_json_bytes(DEFAULT_AUDIT_POLICY.model_dump(mode="json"))
+            ).hexdigest()
+            envelope = {
+                "metadata": {
+                    "cache_key": cache_key,
+                    "dataset_sha256": dataset["sha256"],
+                    "analysis_type": "promotion_audit",
+                    "selection_mode": selection_mode,
+                    "analysis_logic_version": RETAIL_ANALYSIS_LOGIC_VERSION,
+                    "policy_sha256": policy_sha256,
+                    "result_schema": REPORT_RESULT_SCHEMA_VERSION,
+                    "cache_envelope_version": RETAIL_CACHE_ENVELOPE_VERSION,
+                    "requested_event": requested_event,
+                    "resolved_event": resolved_event,
+                    "result_sha256": _retail_result_hash(result),
+                },
+                "result": result,
+            }
+            _write_snapshot(cache_path, _stable_json_bytes(envelope))
             report["cache_hit"] = False
+        else:
+            resolved_event = {
+                "store_id": result["audit"]["store_id"],
+                "upc": result["audit"]["upc"],
+                "start_date": result["audit"]["start_date"],
+            }
+        report["selected_event"] = resolved_event
         report["progress"] = 90
         _save_report(report)
         REPORT_ROOT.mkdir(parents=True, exist_ok=True)
-        (REPORT_ROOT / f"{report_id}.json").write_text(
-            json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        _write_snapshot(REPORT_ROOT / f"{report_id}.json", _stable_json_bytes(result))
         report["result"] = result
         report["progress"] = 100
         report["status"] = "ready"
@@ -1030,9 +1136,10 @@ def download_report_pdf(report_id: str) -> FileResponse:
     if report is None or report["status"] != "ready":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="گزارش هنوز آماده نیست.")
     is_experiment = report.get("analysis_type") == "randomized_experiment"
+    result_sha256 = _retail_result_hash(report["result"]) if not is_experiment else None
     pdf_name = (
         f"{report_id}-experiment-v{HILLSTROM_PDF_SCHEMA_VERSION}.pdf"
-        if is_experiment else f"{report_id}.pdf"
+        if is_experiment else f"{report_id}-retail-v{PROMOTION_PDF_SCHEMA_VERSION}-{result_sha256}.pdf"
     )
     pdf_path = REPORT_ROOT / pdf_name
     if not pdf_path.exists():

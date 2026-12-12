@@ -9,10 +9,18 @@ from promoguard.insights.promotion_audit import (
     AuditPolicy,
     AuditRecommendation,
     ContributionAssumption,
+    EstimateInterval,
     audit_promotion_event,
     detect_promotion_episodes,
     select_representative_event,
 )
+
+
+def test_estimate_interval_rejects_reversed_or_non_finite_bounds() -> None:
+    with pytest.raises(ValueError, match="lower <= point <= upper"):
+        EstimateInterval(point=2, lower=3, upper=4)
+    with pytest.raises(ValueError):
+        EstimateInterval(point=float("nan"), lower=0, upper=1)
 
 
 def audit_fixture(*, promotion_units: float = 30, post_units: float = 10) -> pd.DataFrame:

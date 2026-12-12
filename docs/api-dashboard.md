@@ -132,6 +132,24 @@ operator-facing message and does not expose the local runtime path or exception
 details. This is an operational signal, not authentication, tenant isolation,
 or a guarantee that an uploaded dataset is analytically valid.
 
+## Report validation and cache
+
+Completed retail reports pass a strict typed validation before they are cached or returned from
+cache. It checks finite, ordered estimate bounds; that the sales difference and its bounds agree
+with observed sales and baseline; sorted unique trend dates; the selected store/SKU/start date;
+and that the decision and Persian warning presentations can be rebuilt from the audit result.
+Invalid cache entries are treated as misses and recalculated.
+
+The cache identity includes the dataset SHA-256, resolved event, selection mode, full canonical
+policy hash, analysis-logic version, product version, analysis type, result schema, and envelope
+version. Cache envelopes and persisted report snapshots are written through atomic replacement
+and JSON serialization rejects NaN and Infinity. These controls protect local reproducibility;
+they are not a substitute for authentication or authorization.
+
+Retail PDFs are keyed by report ID, PDF schema version, and canonical result hash, so a later
+presentation change cannot silently reuse a previously generated file. Historical reports keep
+their report IDs and stored analysis result; opening their PDF uses the current renderer.
+
 ## Streamlit dashboard
 
 ```powershell
