@@ -210,6 +210,19 @@ def test_csv_upload_returns_quality_report(client: TestClient) -> None:
     assert response.json()["valid"] is True
 
 
+def test_csv_upload_preserves_leading_zero_store_ids(client: TestClient) -> None:
+    content = (
+        b"week_end_date,store_id,upc,units,promotion_flag\n"
+        b"2024-01-07,001,00010,2,0\n2024-01-07,1,00010,3,0\n"
+    )
+    response = client.post(
+        "/v1/panels/validate-upload",
+        files={"file": ("weekly_panel.csv", content, "text/csv")},
+    )
+    assert response.status_code == 200
+    assert response.json()["series"] == 2
+
+
 def test_upload_rejects_non_finite_units_without_serialization_failure(
     client: TestClient,
 ) -> None:
@@ -235,9 +248,8 @@ def test_upload_rejects_columns_that_collide_after_trimming(client: TestClient) 
         files={"file": ("weekly_panel.csv", content, "text/csv")},
     )
 
-    assert response.status_code == 200
-    assert response.json()["valid"] is False
-    assert response.json()["duplicate_column_names"] == ["units"]
+    assert response.status_code == 400
+    assert "duplicate" in response.json()["detail"].lower()
 
 
 def test_auto_audit_without_an_eligible_event_returns_422(

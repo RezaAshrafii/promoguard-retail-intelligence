@@ -421,7 +421,7 @@ async def _read_csv_upload(upload: UploadFile) -> pd.DataFrame:
     except (ValueError, UnicodeDecodeError) as error:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded CSV is empty, malformed, or has unsupported encoding.",
+            detail=f"Uploaded CSV is invalid: {error}",
         ) from error
 
 

@@ -109,6 +109,22 @@ def test_customer_intake_accepts_versioned_explicit_contract(
     assert payload["status"] == "ready_for_observational_audit"
 
 
+def test_customer_intake_csv_keeps_distinct_leading_zero_identifiers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    source = tmp_path / "partner-export.csv"
+    source.write_text(
+        "date,store_id,sku_id,units\n"
+        "2025-01-01,001,00010,10\n2025-01-01,1,00010,11\n",
+        encoding="utf-8-sig",
+    )
+    output = tmp_path / "report"
+    run_cli(monkeypatch, "customer-intake", "--input", str(source), "--output", str(output))
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["duplicate_grain_rows"] == 0
+    assert payload["missing_identifier_rows"] == {"store_id": 0, "sku_id": 0}
+
+
 def test_uplift_command_writes_exact_domain_payload(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

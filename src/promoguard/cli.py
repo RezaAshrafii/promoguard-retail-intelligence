@@ -13,6 +13,7 @@ from promoguard.causal.criteo_uplift import evaluate_criteo_uplift, evaluate_upl
 from promoguard.data.contracts import CustomerDataContract
 from promoguard.data.dunnhumby import build_panel, load_dataset, validate_transactions
 from promoguard.data.intake import assess_partner_intake
+from promoguard.data.panel import load_weekly_panel, read_customer_intake_csv
 from promoguard.experiments.hillstrom import (
     HillstromAnalysisConfig,
     evaluate_hillstrom_csv,
@@ -80,8 +81,8 @@ def main() -> None:
         if args.input.suffix.lower() != ".csv":
             parser.error("customer-intake currently accepts a CSV export")
         try:
-            partner_frame = pd.read_csv(args.input)
-        except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError) as error:
+            partner_frame = read_customer_intake_csv(args.input)
+        except (ValueError, pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError) as error:
             parser.error(f"customer CSV is malformed: {error}")
         contract = None
         if args.contract is not None:
@@ -100,10 +101,10 @@ def main() -> None:
     elif args.command == "forecast-evaluate":
         if args.input is None or args.output is None:
             parser.error("forecast-evaluate requires --input and --output")
-        panel_path = args.input / "weekly_panel.csv" if args.input.is_dir() else args.input
-        if not panel_path.exists():
-            parser.error(f"weekly panel not found: {panel_path}")
-        panel = pd.read_csv(panel_path, parse_dates=["week_end_date"])
+        try:
+            panel = load_weekly_panel(args.input)
+        except (FileNotFoundError, ValueError) as error:
+            parser.error(str(error))
         result = evaluate_backtest(panel)
         args.output.mkdir(parents=True, exist_ok=True)
         compact_result = {
@@ -145,9 +146,10 @@ def main() -> None:
     elif args.command == "promotion-audit":
         if args.input is None or args.output is None:
             parser.error("promotion-audit requires --input and --output")
-        panel_path = args.input / "weekly_panel.csv" if args.input.is_dir() else args.input
-        if not panel_path.exists():
-            parser.error(f"weekly panel not found: {panel_path}")
+        try:
+            panel = load_weekly_panel(args.input)
+        except (FileNotFoundError, ValueError) as error:
+            parser.error(str(error))
         supplied_keys = [args.store_id, args.upc, args.start_date]
         if any(supplied_keys) and not all(supplied_keys):
             parser.error("provide --store-id, --upc, and --start-date together, or omit all three")
@@ -185,7 +187,6 @@ def main() -> None:
             evidence_refs.insert(1, live_forecast_report.as_posix())
         else:
             evidence_refs.insert(1, "reports/phase-02/forecast-evaluation.json")
-        panel = pd.read_csv(panel_path, parse_dates=["week_end_date"])
         selection = (
             {
                 "store_id": args.store_id,

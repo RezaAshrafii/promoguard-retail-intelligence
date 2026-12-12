@@ -2,7 +2,19 @@ from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
+from apps.dashboard.app import _load_uploaded_panel
+
 APP_PATH = Path(__file__).parents[2] / "apps" / "dashboard" / "app.py"
+
+
+def test_dashboard_csv_upload_preserves_distinct_leading_zero_identifiers() -> None:
+    content = (
+        b"week_end_date,store_id,upc,units,promotion_flag\n"
+        b"2024-01-07,001,00010,2,0\n2024-01-07,1,00010,3,0\n"
+    )
+    panel = _load_uploaded_panel("panel.csv", content)
+    assert panel["store_id"].tolist() == ["001", "1"]
+    assert panel["upc"].tolist() == ["00010", "00010"]
 
 
 def test_dashboard_initial_render_has_no_uncaught_exception() -> None:

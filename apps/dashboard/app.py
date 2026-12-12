@@ -31,7 +31,7 @@ from apps.dashboard.presentation import (
     warning_presentation_records,
 )
 from promoguard.data.intake import assess_partner_intake
-from promoguard.data.panel import load_weekly_panel, validate_canonical_panel
+from promoguard.data.panel import load_weekly_panel, read_panel_csv, validate_canonical_panel
 from promoguard.data.partner import (
     PartnerExportContract,
     PartnerPrepared,
@@ -307,7 +307,7 @@ def _load_uploaded_panel(name: str, content: bytes) -> pd.DataFrame:
     if len(content) > MAX_UPLOAD_BYTES:
         raise ValueError(f"حجم فایل از سقف {MAX_UPLOAD_BYTES:,} بایت بیشتر است.")
     try:
-        return pd.read_csv(BytesIO(content))
+        return read_panel_csv(BytesIO(content))
     except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError) as error:
         raise ValueError("CSV خالی، خراب یا دارای encoding پشتیبانی‌نشده است.") from error
 

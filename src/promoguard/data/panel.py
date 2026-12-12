@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,19 @@ REQUIRED_CANONICAL_COLUMNS = {
     "promotion_flag",
 }
 CANONICAL_GRAIN = ["week_end_date", "store_id", "upc"]
+CUSTOMER_HEADER_ALIASES = {
+    "week_end_date": "date",
+    "transaction_date": "date",
+    "upc": "sku_id",
+    "product_id": "sku_id",
+    "store_num": "store_id",
+    "quantity": "units",
+}
+IDENTIFIER_HEADERS = {"store_id", "store_num", "sku_id", "upc", "product_id", "promotion_id"}
+CSV_MISSING_TOKENS = [
+    "", "#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan",
+    "1.#IND", "1.#QNAN", "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null",
+]
 
 
 def normalize_panel_columns(frame: pd.DataFrame) -> pd.DataFrame:
@@ -41,19 +56,76 @@ def parse_inventory_values(values: pd.Series) -> tuple[pd.Series, int, int]:
     return numeric, int(invalid.sum()), int(missing.sum())
 
 
-def read_panel_csv(source: Any) -> pd.DataFrame:
-    """Preserve identifier strings even when a CSV header contains whitespace."""
-    header = pd.read_csv(source, nrows=0)
+def _read_csv_header(source: Any) -> list[str]:
+    """Read the literal CSV header without pandas' duplicate-name mangling."""
+    if isinstance(source, (str, Path)):
+        with Path(source).open("r", encoding="utf-8-sig", newline="") as stream:
+            try:
+                return next(csv.reader(stream))
+            except StopIteration as error:
+                raise ValueError("CSV is empty or has no header row.") from error
+    if not hasattr(source, "seek") or not hasattr(source, "read"):
+        raise ValueError("CSV input must be a path or a seekable file-like object.")
+    source.seek(0)
+    if isinstance(source, io.TextIOBase):
+        try:
+            return next(csv.reader(source))
+        except StopIteration as error:
+            raise ValueError("CSV is empty or has no header row.") from error
+        finally:
+            source.seek(0)
+    text_stream = io.TextIOWrapper(source, encoding="utf-8-sig", newline="")
+    try:
+        try:
+            return next(csv.reader(text_stream))
+        except StopIteration as error:
+            raise ValueError("CSV is empty or has no header row.") from error
+    finally:
+        text_stream.detach()
+        source.seek(0)
+
+
+def _read_csv_with_identifiers(source: Any, *, aliases: dict[str, str] | None = None) -> pd.DataFrame:
+    raw_headers = _read_csv_header(source)
+    if raw_headers:
+        raw_headers[0] = raw_headers[0].removeprefix("\ufeff")
+    normalized_headers: list[str] = []
+    for raw in raw_headers:
+        cleaned = str(raw).strip()
+        if aliases is not None:
+            cleaned = aliases.get(cleaned.lower(), cleaned.lower())
+        normalized_headers.append(cleaned)
+    duplicates = sorted({name for name in normalized_headers if normalized_headers.count(name) > 1})
+    if duplicates:
+        raise ValueError(
+            "CSV contains duplicate column names after normalization: " + ", ".join(duplicates) + "."
+        )
+    identifier_dtypes: dict[str, str] = {}
+    non_identifier_na: dict[str, list[str]] = {}
+    for raw, normalized in zip(raw_headers, normalized_headers, strict=True):
+        if normalized in IDENTIFIER_HEADERS:
+            identifier_dtypes[raw] = "string"
+        else:
+            non_identifier_na[raw] = CSV_MISSING_TOKENS
     if hasattr(source, "seek"):
         source.seek(0)
-    identifiers = {
-        column: "string" for column in header.columns
-        if str(column).strip() in {"store_id", "upc"}
-    }
-    frame = pd.read_csv(source, dtype=identifiers)
-    # Preserve collisions for the structured quality report; never analyze this frame.
-    names = [str(column).strip() for column in frame.columns]
-    return normalize_panel_columns(frame) if len(names) == len(set(names)) else frame
+    return pd.read_csv(
+        source,
+        dtype=identifier_dtypes,
+        encoding="utf-8-sig",
+        keep_default_na=False,
+        na_values=non_identifier_na,
+    )
+
+
+def read_panel_csv(source: Any) -> pd.DataFrame:
+    """Read the canonical panel, preserving IDs and rejecting ambiguous headers."""
+    return normalize_panel_columns(_read_csv_with_identifiers(source))
+
+
+def read_customer_intake_csv(source: Any) -> pd.DataFrame:
+    """Read partner intake CSV while validating alias collisions and preserving IDs."""
+    return _read_csv_with_identifiers(source, aliases=CUSTOMER_HEADER_ALIASES)
 
 
 def resolve_weekly_panel(input_path: str | Path) -> Path:

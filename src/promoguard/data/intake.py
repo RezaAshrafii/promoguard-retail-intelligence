@@ -13,15 +13,9 @@ from promoguard.data.contracts import (
     CustomerDataContract,
     standard_customer_data_contract,
 )
+from promoguard.data.panel import CUSTOMER_HEADER_ALIASES
 
-ALIASES = {
-    "week_end_date": "date",
-    "transaction_date": "date",
-    "upc": "sku_id",
-    "product_id": "sku_id",
-    "store_num": "store_id",
-    "quantity": "units",
-}
+ALIASES = CUSTOMER_HEADER_ALIASES
 OPTIONAL_COLUMNS = {
     *CUSTOMER_OPTIONAL_COLUMNS,
 }

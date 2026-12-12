@@ -1,9 +1,16 @@
 from __future__ import annotations
 
+from io import BytesIO
+
 import pandas as pd
 import pytest
 
-from promoguard.data.panel import load_weekly_panel, validate_canonical_panel
+from promoguard.data.panel import (
+    load_weekly_panel,
+    read_customer_intake_csv,
+    read_panel_csv,
+    validate_canonical_panel,
+)
 
 
 def canonical_panel() -> pd.DataFrame:
@@ -103,3 +110,39 @@ def test_loader_rejects_a_local_file_above_its_byte_limit(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="limit is 1 bytes"):
         load_weekly_panel(path, max_bytes=1)
+
+
+def test_csv_reader_preserves_identifiers_and_na_sentinel_as_literal_text(tmp_path) -> None:
+    path = tmp_path / "panel.csv"
+    path.write_text(
+        "week_end_date,store_id,upc,units,promotion_flag\n"
+        "2024-01-07,001,NA,2,0\n2024-01-07,1,00010,3,0\n",
+        encoding="utf-8-sig",
+    )
+    loaded = load_weekly_panel(path)
+    assert loaded["store_id"].tolist() == ["001", "1"]
+    assert loaded["upc"].tolist() == ["NA", "00010"]
+    assert validate_canonical_panel(loaded)["duplicate_grain_rows"] == 0
+
+
+def test_csv_reader_rejects_duplicate_headers_before_pandas_mangles_them() -> None:
+    content = BytesIO(b"week_end_date,store_id,upc,units,units,promotion_flag\n2024-01-07,1,2,3,4,0\n")
+    with pytest.raises(ValueError, match="duplicate.*units"):
+        read_panel_csv(content)
+
+
+def test_customer_csv_reader_detects_alias_collisions_and_preserves_ids() -> None:
+    valid = BytesIO(b"date,store_num,product_id,units\n2024-01-01,001,00010,2\n")
+    loaded = read_customer_intake_csv(valid)
+    assert loaded["store_num"].iloc[0] == "001"
+    assert loaded["product_id"].iloc[0] == "00010"
+
+    collision = BytesIO(b"date,store_id,store_num,sku_id,units\n2024-01-01,1,2,3,4\n")
+    with pytest.raises(ValueError, match="duplicate.*store_id"):
+        read_customer_intake_csv(collision)
+
+    product_alias_collision = BytesIO(
+        b"date,store_id,upc,sku_id,units\n2024-01-01,1,2,3,4\n"
+    )
+    with pytest.raises(ValueError, match="duplicate.*sku_id"):
+        read_customer_intake_csv(product_alias_collision)
