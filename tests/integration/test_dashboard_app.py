@@ -42,6 +42,35 @@ def test_partner_readiness_path_renders_without_uncaught_exception() -> None:
     assert any("آپلود فایل" in markdown.value for markdown in app.markdown)
 
 
+def test_partner_contract_form_does_not_prefill_permission_or_business_facts() -> None:
+    app = AppTest.from_file(str(APP_PATH), default_timeout=60)
+    app.run()
+    app.radio[0].set_value("تحلیل دستی").run()
+    source_radio = next(radio for radio in app.radio if radio.label == "منبع داده")
+    source_radio.set_value("بررسی آمادگی فایل شریک")
+    app.session_state["partner_wizard_step"] = 2
+    app.session_state["partner_upload"] = {
+        "name": "partner.csv",
+        "content": b"opaque-source-bytes",
+        "sha256": "a" * 64,
+        "frame": pd.DataFrame(
+            {
+                "week_end_date": ["2025-01-07", "2025-01-14"],
+                "store_id": ["s1", "s1"],
+                "upc": ["p1", "p1"],
+                "units": [0, 12],
+                "promotion_flag": [0, 1],
+            }
+        ),
+    }
+    app.run()
+
+    assert not app.exception
+    values = {field.label: field.value for field in app.text_input}
+    for label in ("شناسه منبع", "مالک داده", "مرجع اجازه استفاده", "مرجع تقویم و timezone", "تعریف واحد فروش", "تعریف promotion flag"):
+        assert values[label] == ""
+
+
 def test_manual_audit_remains_available_without_a_representative_event() -> None:
     weeks = pd.date_range("2024-01-07", periods=30, freq="7D")
     panel = pd.DataFrame(

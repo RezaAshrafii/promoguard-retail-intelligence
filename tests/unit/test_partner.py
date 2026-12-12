@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pandas as pd
 import pytest
@@ -77,6 +77,17 @@ def test_weekly_contract_refuses_undocumented_generic_date() -> None:
     assert prepared is None
     assert report.status == "blocked"
     assert report.reasons == [PartnerBlockCode.WEEKLY_DATE_COLUMN_REQUIRED]
+
+
+def test_future_extraction_date_is_blocked() -> None:
+    prepared, report = prepare_partner_export(
+        export(),
+        contract(extraction_date=datetime.now(UTC).date() + timedelta(days=1)),
+        source_sha256="a" * 64,
+    )
+    assert prepared is None
+    assert report.status == "blocked"
+    assert PartnerBlockCode.FUTURE_EXTRACTION_DATE in report.reasons
 
 
 def test_daily_contract_accepts_daily_date_column() -> None:

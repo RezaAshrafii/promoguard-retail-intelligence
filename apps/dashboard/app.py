@@ -283,8 +283,14 @@ def _step(number: int, title: str) -> None:
 if st is not None:
 
     @st.cache_data(show_spinner="در حال بارگذاری پنل واقعی فروش...", max_entries=8)
-    def _load_local_panel(path: str) -> pd.DataFrame:
+    def _load_local_panel(path: str, modified_ns: int, size_bytes: int) -> pd.DataFrame:
+        del modified_ns, size_bytes  # cache identity includes a cheap file-version fingerprint
         return load_weekly_panel(path, max_bytes=MAX_UPLOAD_BYTES)
+
+    def _load_local_panel_versioned(path: str) -> pd.DataFrame:
+        source = Path(path)
+        stat = source.stat()
+        return _load_local_panel(str(source), stat.st_mtime_ns, stat.st_size)
 
     @st.cache_data(show_spinner="در حال شناسایی دوره‌های پروموشن...", max_entries=8)
     def _episodes(panel: pd.DataFrame) -> pd.DataFrame:
@@ -419,19 +425,27 @@ def _partner_intake_workflow() -> None:
     upload = st.file_uploader(
         "فایل CSV شریک را انتخاب کنید",
         type=["csv"],
-        key="partner_file_upload",
+        key=f"partner_file_upload_{st.session_state.get('partner_upload_widget_generation', 0)}",
         help="فایل خام شریک در Git ذخیره نمی‌شود و این مسیر تحلیل اقتصادی یا علّی انجام نمی‌دهد.",
     )
     if upload is not None:
         content = upload.getvalue()
+        content_sha = sha256_bytes(content)
         try:
             frame = _load_uploaded_panel(upload.name, content)
         except ValueError as error:
             st.error(str(error))
             return
+        previous_upload = st.session_state.get("partner_upload")
+        if previous_upload is not None and previous_upload.get("sha256") != content_sha:
+            st.session_state.pop("partner_readiness", None)
+            st.session_state["partner_wizard_step"] = 1
+            step = 1
+            stored = None
         st.session_state["partner_upload"] = {
             "name": upload.name,
             "content": content,
+            "sha256": content_sha,
             "frame": frame,
         }
 
@@ -474,21 +488,21 @@ def _partner_intake_workflow() -> None:
             with st.form("partner_intake_contract"):
                 first, second = st.columns(2)
                 with first:
-                    source_id = st.text_input("شناسه منبع", value="partner-export-01")
-                    data_owner = st.text_input("مالک داده", value="نام شرکت یا واحد مالک داده")
+                    source_id = st.text_input("شناسه منبع", placeholder="پس از دریافت مجوز یک شناسه داخلی تعیین کنید")
+                    data_owner = st.text_input("مالک داده", placeholder="نام شرکت یا واحدی که مجاز به ارائه داده است")
                     permission_reference = st.text_input(
-                        "مرجع اجازه استفاده", value="شناسه قرارداد یا ایمیل تأیید"
+                        "مرجع اجازه استفاده", placeholder="شماره یا مرجع موافقت کتبی؛ مدرک نزد مالک داده می‌ماند"
                     )
                     extraction_date = st.date_input(
-                        "تاریخ استخراج", value=datetime.now(UTC).date()
+                        "تاریخ استخراج", value=datetime.now(UTC).date(), max_value=datetime.now(UTC).date()
                     )
                     grain_label = st.selectbox("دانه‌بندی فایل", ["هفتگی فروشگاه–کالا", "روزانه فروشگاه–کالا"])
                 with second:
                     retention_days = st.number_input("مدت نگهداری توافق‌شده به روز", min_value=1, max_value=365, value=30)
-                    calendar_reference = st.text_input("مرجع تقویم و timezone", value="تقویم و timezone اعلام‌شده توسط مالک داده")
-                    units_definition = st.text_input("تعریف واحد فروش", value="تعداد واحد فروخته‌شده")
+                    calendar_reference = st.text_input("مرجع تقویم و timezone", placeholder="تقویم و منطقه زمانی اعلام‌شده توسط مالک داده")
+                    units_definition = st.text_input("تعریف واحد فروش", placeholder="مثلاً تعداد بسته یا واحد فروش ثبت‌شده")
                     zero_label = st.selectbox("معنی مقدار صفر فروش", ["فروش واقعی صفر", "نامعلوم یا احتمالاً گمشده"])
-                    promotion_definition = st.text_input("تعریف promotion flag", value="پرچم تأییدشدهٔ اجرای پروموشن")
+                    promotion_definition = st.text_input("تعریف promotion flag", placeholder="معنی ۰ و ۱ را مطابق مستند صاحب داده توضیح دهید")
                 submitted = st.form_submit_button("اجرای کنترل آمادگی", type="primary", width="stretch")
         if submitted:
             try:
@@ -536,6 +550,9 @@ def _partner_intake_workflow() -> None:
         if st.button("بررسی فایل جدید", key="partner_new_file", width="stretch"):
             for key in ("partner_readiness", "partner_upload"):
                 st.session_state.pop(key, None)
+            st.session_state["partner_upload_widget_generation"] = int(
+                st.session_state.get("partner_upload_widget_generation", 0)
+            ) + 1
             st.session_state["partner_wizard_step"] = 1
             st.rerun()
 
@@ -787,7 +804,7 @@ def _demo_workflow() -> None:
     if st.button(run_label, type="primary", width="stretch", icon=":material/play_arrow:"):
         try:
             with st.spinner("در حال اعتبارسنجی داده و اجرای ممیزی deterministic..."):
-                panel = _load_local_panel(str(DEFAULT_PANEL_PATH))
+                panel = _load_local_panel_versioned(str(DEFAULT_PANEL_PATH))
                 report = validate_canonical_panel(panel, max_rows=MAX_PANEL_ROWS)
                 if not report["valid"]:
                     st.session_state["reviewer_demo"] = {"quality": report, "result": None}
@@ -904,7 +921,7 @@ def main() -> None:
         if source == "پنل واقعی موجود در پروژه":
             local_path = st.text_input("مسیر پنل", value=str(DEFAULT_PANEL_PATH))
             if st.button("بارگذاری و کنترل کیفیت", type="primary"):
-                st.session_state["panel"] = _load_local_panel(local_path)
+                st.session_state["panel"] = _load_local_panel_versioned(local_path)
                 st.session_state["panel_source"] = local_path
         else:
             upload = st.file_uploader("weekly_panel.csv را انتخاب کنید", type=["csv"])
@@ -1019,13 +1036,15 @@ def main() -> None:
     contribution_input_valid = True
     if include_contribution:
         contribution_amount = st.number_input(
-            "سهم فرضی هر واحد افزوده‌شده", value=1.0, step=0.1
+            "سهم فرضی هر واحد افزوده‌شده", value=None, placeholder="فقط با فرض تأییدشده وارد شود", step=0.1
         )
-        contribution_currency = st.text_input("کد ارز سه‌حرفی", value="IRR")
+        contribution_currency = st.text_input("کد ارز سه‌حرفی", placeholder="مثلاً IRR")
         contribution_source = st.text_input(
-            "منبع این فرض", value="ورودی تأییدشده کاربر برای تحلیل حساسیت"
+            "منبع این فرض", placeholder="مرجع واقعی فرض تجاری را وارد کنید"
         )
         try:
+            if contribution_amount is None:
+                raise ValueError("برای محاسبهٔ حساسیت، مبلغ فرضی را خودتان وارد کنید.")
             contribution_assumption = ContributionAssumption(
                 amount_per_incremental_unit=contribution_amount,
                 currency=contribution_currency,

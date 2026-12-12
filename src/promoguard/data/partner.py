@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from hashlib import sha256
 from typing import Literal
@@ -46,6 +46,7 @@ class PartnerBlockCode(StrEnum):
     ZERO_UNITS_MEANING_UNKNOWN = "zero_units_meaning_unknown"
     WEEKLY_DATE_COLUMN_REQUIRED = "weekly_date_column_required"
     DAILY_DATE_COLUMN_REQUIRED = "daily_date_column_required"
+    FUTURE_EXTRACTION_DATE = "future_extraction_date"
 
 
 class PartnerPrepared(BaseModel):
@@ -91,6 +92,8 @@ def prepare_partner_export(
         reasons.append(PartnerBlockCode.INTAKE_NOT_READY)
     if contract.zero_units_meaning != "observed_zero":
         reasons.append(PartnerBlockCode.ZERO_UNITS_MEANING_UNKNOWN)
+    if contract.extraction_date > datetime.now(UTC).date():
+        reasons.append(PartnerBlockCode.FUTURE_EXTRACTION_DATE)
     if contract.grain == "weekly_store_sku" and not weekly_source:
         reasons.append(PartnerBlockCode.WEEKLY_DATE_COLUMN_REQUIRED)
     if contract.grain == "daily_store_sku" and weekly_source:
