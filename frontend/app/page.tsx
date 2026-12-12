@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { isRetailResult, reportHref } from "./report-view.mjs";
+import { abortableDelay, createOperationGate, isRetailResult, reportHref } from "./report-view.mjs";
 import { BrandLogo } from "./components/BrandLogo";
 import {
   CartesianGrid,
@@ -62,14 +62,28 @@ type Summary = {
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "http://127.0.0.1:8000";
 const DATASET_PATH = process.env.NEXT_PUBLIC_DATASET_PATH ?? "";
 
-async function apiJson(path: string, options?: RequestInit) {
-  const response = await fetch(`${API_BASE}${path}`, options);
-  const payload = await response.json();
+async function apiJson<T extends Record<string, unknown> = Record<string, unknown>>(path: string, options?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, options);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    throw new Error("اتصال به سرویس برقرار نشد؛ اتصال را بررسی کنید و دوباره وضعیت همین درخواست را بگیرید.");
+  }
+  let payload: Record<string, unknown>;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new Error("پاسخ سرویس قابل خواندن نبود؛ وضعیت سرویس را بررسی کنید و دوباره تلاش کنید.");
+  }
   if (!response.ok) {
     const detail = payload.detail;
-    throw new Error(typeof detail === "string" ? detail : "ساختار فایل یا اطلاعات انتخاب‌شده نیاز به اصلاح دارد.");
+    if (response.status === 422) {
+      throw new Error(typeof detail === "string" ? detail : "فایل یا مشخصات رویداد با قرارداد ورودی سازگار نیست.");
+    }
+    throw new Error(typeof detail === "string" ? detail : "سرویس درخواست را نپذیرفت؛ شناسه گزارش و وضعیت را دوباره بررسی کنید.");
   }
-  return payload;
+  return payload as T;
 }
 
 function faNumber(value: number, digits = 0) {
@@ -109,11 +123,14 @@ function warningPresentationsFor(summary: Summary): WarningPresentation[] {
 }
 
 export default function Home() {
+  const [operationGate] = useState(() => createOperationGate());
+  const [historyGate] = useState(() => createOperationGate());
   const [summary, setSummary] = useState<Summary | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [datasetId, setDatasetId] = useState<string | null>(null);
+  const [eventsDatasetId, setEventsDatasetId] = useState<string | null>(null);
   const [events, setEvents] = useState<PromotionEvent[]>([]);
   const [selectedEventKey, setSelectedEventKey] = useState("");
   const [eventsOffset, setEventsOffset] = useState(0);
@@ -124,20 +141,36 @@ export default function Home() {
   const [reportId, setReportId] = useState<string | null>(null);
   const [active, setActive] = useState("overview");
   const [reports, setReports] = useState<ReportRecord[]>([]);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [reportStatus, setReportStatus] = useState<string | null>(null);
 
   async function refreshReports() {
-    const payload = await apiJson("/v1/reports");
-    setReports(payload.reports);
+    const operation = historyGate.begin();
+    setHistoryError(null);
+    try {
+      const payload = await apiJson<{ reports: ReportRecord[] }>("/v1/reports", { signal: operation.signal });
+      if (historyGate.isCurrent(operation.id)) {
+        if (!Array.isArray(payload.reports)) throw new Error("ساختار فهرست گزارش‌ها قابل خواندن نیست؛ دوباره تلاش کنید.");
+        setReports(payload.reports);
+      }
+    } catch (caught) {
+      if (historyGate.isCurrent(operation.id) && !(caught instanceof DOMException && caught.name === "AbortError")) {
+        setHistoryError(caught instanceof Error ? caught.message : "دریافت فهرست گزارش‌ها ممکن نشد.");
+      }
+    }
   }
 
-  async function pollReport(id: string) {
+  async function pollReport(id: string, operation: { id: number; signal: AbortSignal }) {
+    if (!operationGate.isCurrent(operation.id)) return;
     setReportId(id);
+    setReportStatus("running");
     const url = new URL(window.location.href);
     url.searchParams.set("report", id);
     window.history.replaceState(null, "", url);
     for (let attempt = 0; attempt < 90; attempt += 1) {
-      const report: ReportRecord = await apiJson(`/v1/reports/${id}`);
+      const report = await apiJson<ReportRecord>(`/v1/reports/${id}`, { signal: operation.signal });
+      if (!operationGate.isCurrent(operation.id)) return;
+      if (report.report_id !== id) throw new Error("شناسهٔ پاسخ با گزارش درخواستی یکسان نیست؛ همان گزارش را دوباره بررسی کنید.");
       if (reportHref(report).startsWith("/experiments")) {
         window.location.assign(reportHref(report));
         return;
@@ -147,102 +180,162 @@ export default function Home() {
       if (report.status === "ready" && report.result) {
         if (!isRetailResult(report.result)) throw new Error("ساختار گزارش با تحلیل خرده‌فروشی سازگار نیست.");
         setSummary(report.result);
-        setDatasetId(report.dataset_id);
-        await refreshReports();
+        setDatasetId(null);
+        setEventsDatasetId(null);
+        setEvents([]);
+        setSelectedEventKey("");
+        setSelectedFile(null);
+        setReportStatus("ready");
+        void refreshReports();
         return;
       }
       if (report.status === "failed") throw new Error(report.error ?? "تحلیل ناموفق بود؛ تلاش مجدد را بزنید.");
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (report.status === "ready") throw new Error("گزارش با وضعیت آماده برگشت، اما محتوای قابل نمایش ندارد؛ گزارش را دوباره بسازید.");
+      await abortableDelay(1000, operation.signal);
     }
-    throw new Error("گزارش هنوز در حال پردازش است؛ با دکمهٔ بررسی وضعیت دوباره پیگیری کنید.");
+    if (operationGate.isCurrent(operation.id)) {
+      setReportStatus("running");
+      throw new Error("پاسخ هنوز آماده نشده است؛ با «بررسی وضعیت» همین شناسه را پیگیری کنید.");
+    }
   }
 
   async function openReport(id: string, retry = false) {
+    const operation = operationGate.begin();
     setLoading(true); setError(null); setSummary(null); setActive("overview");
+    setDatasetId(null); setEventsDatasetId(null); setEvents([]); setSelectedEventKey("");
+    setSelectedFile(null); setReportId(id); setReportStatus(retry ? "failed" : "running"); setProgress(5);
     try {
+      if (retry && reportStatus !== "failed") {
+        throw new Error("تلاش مجدد فقط برای گزارشی که ناموفق ثبت شده فعال است.");
+      }
       if (retry) {
-        const created = await apiJson(`/v1/reports/${id}/retry`, { method: "POST" });
-        await pollReport(created.report_id);
-      } else await pollReport(id);
-    } catch (caught) { setError(caught instanceof Error ? caught.message : "گزارش قابل دریافت نیست."); }
-    finally { setLoading(false); }
+        const created = await apiJson<{ report_id: string }>(`/v1/reports/${id}/retry`, { method: "POST", signal: operation.signal });
+        if (!operationGate.isCurrent(operation.id)) return;
+        await pollReport(created.report_id, operation);
+      } else await pollReport(id, operation);
+    } catch (caught) {
+      if (operationGate.isCurrent(operation.id) && !(caught instanceof DOMException && caught.name === "AbortError")) {
+        setError(caught instanceof Error ? caught.message : "گزارش قابل دریافت نیست؛ شناسهٔ گزارش را بررسی کنید.");
+      }
+    } finally {
+      if (operationGate.isCurrent(operation.id)) setLoading(false);
+    }
   }
 
   function resetDataset() {
-    setDatasetId(null); setEvents([]); setSelectedFile(null); setSummary(null);
+    operationGate.cancel();
+    setLoading(false);
+    setDatasetId(null); setEventsDatasetId(null); setEvents([]); setSelectedFile(null); setSummary(null);
     setEventsOffset(0); setEventsCount(0); setEventsHasMore(false); setRepresentativeEvent(null);
     setReportId(null); setReportStatus(null); setError(null); setActive("overview");
     window.history.replaceState(null, "", window.location.pathname);
   }
 
-  async function loadPromotionsForDataset(id: string, offset = 0) {
-    const payload = await apiJson(`/v1/datasets/${id}/promotions?limit=100&offset=${offset}`);
-    const nextEvents = payload.events as PromotionEvent[];
-    const representative = payload.representative_event as PromotionEvent | null;
-    if (offset === 0 && representative && !nextEvents.some((item) => item.event_key === representative.event_key)) {
-      nextEvents.push(representative);
+  async function loadPromotionsForDataset(
+    id: string,
+    offset = 0,
+    suppliedOperation?: { id: number; signal: AbortSignal },
+  ) {
+    const operation = suppliedOperation ?? operationGate.begin();
+    const ownsLoading = !suppliedOperation;
+    if (ownsLoading) setLoading(true);
+    try {
+      const payload = await apiJson(`/v1/datasets/${id}/promotions?limit=100&offset=${offset}`, { signal: operation.signal });
+      if (!operationGate.isCurrent(operation.id)) return;
+      const nextEvents = payload.events as PromotionEvent[];
+      const representative = payload.representative_event as PromotionEvent | null;
+      if (offset === 0 && representative && !nextEvents.some((item) => item.event_key === representative.event_key)) {
+        nextEvents.push(representative);
+      }
+      setEvents(nextEvents);
+      setEventsDatasetId(id);
+      setEventsOffset(offset);
+      setEventsCount(payload.count as number);
+      setEventsHasMore(payload.has_more as boolean);
+      setRepresentativeEvent(representative);
+      const defaultEvent = offset === 0
+        ? (representative ?? nextEvents.find((item) => item.has_pre_promotion_history))
+        : nextEvents.find((item) => item.has_pre_promotion_history);
+      setSelectedEventKey(defaultEvent?.event_key ?? "");
+      if ((payload.count as number) === 0) setError("در فایل، رویداد پروموشن پیدا نشد.");
+      else if (!defaultEvent) setError("رویداد پیدا شد، اما هیچ‌کدام سابقهٔ فروش قبل از پروموشن ندارند.");
+      else setError(null);
+    } catch (caught) {
+      if (operationGate.isCurrent(operation.id) && !(caught instanceof DOMException && caught.name === "AbortError")) {
+        throw caught;
+      }
+    } finally {
+      if (ownsLoading && operationGate.isCurrent(operation.id)) setLoading(false);
     }
-    setEvents(nextEvents);
-    setEventsOffset(offset);
-    setEventsCount(payload.count as number);
-    setEventsHasMore(payload.has_more as boolean);
-    setRepresentativeEvent(representative);
-    const defaultEvent = offset === 0
-      ? (representative ?? nextEvents.find((item) => item.has_pre_promotion_history))
-      : nextEvents.find((item) => item.has_pre_promotion_history);
-    setSelectedEventKey(defaultEvent?.event_key ?? "");
-    if ((payload.count as number) === 0) setError("در فایل، رویداد پروموشن پیدا نشد.");
-    else if (!defaultEvent) setError("رویداد پیدا شد، اما هیچ‌کدام سابقهٔ فروش قبل از پروموشن ندارند.");
   }
 
   async function prepareDataset() {
+    const operation = operationGate.begin();
     setLoading(true);
     setError(null);
     setProgress(5);
     try {
       let id = datasetId;
       if (selectedFile) {
+        setSummary(null); setEvents([]); setEventsDatasetId(null); setSelectedEventKey("");
+        setReportId(null); setReportStatus(null);
+        window.history.replaceState(null, "", window.location.pathname);
         const form = new FormData();
         form.append("file", selectedFile);
-        const dataset = await apiJson("/v1/datasets", { method: "POST", body: form });
+        const dataset = await apiJson<{ dataset_id: string; status: string }>("/v1/datasets", { method: "POST", body: form, signal: operation.signal });
+        if (!operationGate.isCurrent(operation.id)) return;
         if (dataset.status !== "ready") throw new Error("دادهٔ ارسالی از کنترل‌های کیفیت عبور نکرد.");
         id = dataset.dataset_id;
         setDatasetId(id);
+        setEventsDatasetId(null); setEvents([]);
         setProgress(40);
       } else if (!id && DATASET_PATH) {
-        const dataset = await apiJson("/v1/datasets/import-path", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ input_path: DATASET_PATH }) });
+        const dataset = await apiJson<{ dataset_id: string; status: string }>("/v1/datasets/import-path", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ input_path: DATASET_PATH }), signal: operation.signal });
+        if (!operationGate.isCurrent(operation.id)) return;
         if (dataset.status !== "ready") throw new Error("دادهٔ متصل از کنترل‌های کیفیت عبور نکرد.");
         id = dataset.dataset_id;
         setDatasetId(id);
+        setEventsDatasetId(null); setEvents([]);
       }
       if (!id) throw new Error("ابتدا فایل CSV را انتخاب کنید.");
       setProgress(65);
-      await loadPromotionsForDataset(id);
-      setProgress(100);
+      setEventsDatasetId(null);
+      await loadPromotionsForDataset(id, 0, operation);
+      if (operationGate.isCurrent(operation.id)) setProgress(100);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "ارتباط با سرویس تحلیل برقرار نشد");
+      if (operationGate.isCurrent(operation.id) && !(caught instanceof DOMException && caught.name === "AbortError")) {
+        setError(caught instanceof Error ? caught.message : "دریافت رویدادها ناموفق بود؛ فایل و سرویس را بررسی کنید.");
+      }
     } finally {
-      setLoading(false);
+      if (operationGate.isCurrent(operation.id)) setLoading(false);
     }
   }
 
   async function createSelectedReport() {
-    if (!datasetId || !selectedEventKey) return;
+    if (!datasetId || eventsDatasetId !== datasetId || !selectedEventKey) return;
     const selected = events.find((event) => event.event_key === selectedEventKey)
       ?? (representativeEvent?.event_key === selectedEventKey ? representativeEvent : null);
     if (!selected) return;
+    const operation = operationGate.begin();
     const { store_id, upc, start_date } = selected;
     setLoading(true);
     setSummary(null);
     setError(null);
+    setReportId(null);
+    setReportStatus(null);
     setProgress(5);
     try {
-      const created = await apiJson("/v1/reports", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dataset_id: datasetId, store_id, upc, start_date }) });
-      await pollReport(created.report_id);
+      window.history.replaceState(null, "", window.location.pathname);
+      const created = await apiJson<{ report_id: string }>("/v1/reports", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dataset_id: datasetId, store_id, upc, start_date }), signal: operation.signal });
+      if (!operationGate.isCurrent(operation.id)) return;
+      setReportStatus("running");
+      await pollReport(created.report_id, operation);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "ساخت گزارش ناموفق بود.");
+      if (operationGate.isCurrent(operation.id) && !(caught instanceof DOMException && caught.name === "AbortError")) {
+        setError(caught instanceof Error ? caught.message : "ساخت گزارش ناموفق بود؛ رویداد را دوباره بررسی کنید.");
+      }
     } finally {
-      setLoading(false);
+      if (operationGate.isCurrent(operation.id)) setLoading(false);
     }
   }
 
@@ -258,7 +351,11 @@ export default function Home() {
       else if (DATASET_PATH) await prepareDataset();
       if (startupSection) setActive(startupSection);
     })();
-    void refreshReports().catch(() => {});
+    void refreshReports();
+    return () => {
+      operationGate.cancel();
+      historyGate.cancel();
+    };
     // Restore the initial URL once; rerunning on render would restart report polling.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -288,7 +385,7 @@ export default function Home() {
           <button className={active === "promotion" ? "nav-item active" : "nav-item"} onClick={() => setActive("promotion")}>▥ <span>ممیزی پروموشن</span></button>
           <a className="nav-item" href="/experiments">◉ <span>ارزیابی با گروه کنترل</span></a>
           <a className="nav-item" href="/optimization">↗ <span>بررسی سناریوها</span></a>
-          <button className={active === "history" ? "nav-item active" : "nav-item"} onClick={() => { setActive("history"); void refreshReports().catch(() => setError("دریافت فهرست گزارش‌ها ناموفق بود.")); }}>▤ <span>گزارش‌های ذخیره‌شده</span></button>
+          <button className={active === "history" ? "nav-item active" : "nav-item"} onClick={() => { setActive("history"); void refreshReports(); }}>▤ <span>گزارش‌های ذخیره‌شده</span></button>
         </nav>
         <div className="sidebar-footer"><small>محیط پایلوت خصوصی · بدون دسترسی عمومی</small></div>
       </aside>
@@ -306,10 +403,11 @@ export default function Home() {
           <h2>{datasetId ? "انتخاب رویداد پروموشن" : "شروع بررسی داده"}</h2>
           <p>فایل فروش هفتگی را بررسی کنید و سپس رویداد موردنظر را انتخاب کنید.</p>
           {!datasetId && <><label className="file-picker"><input type="file" accept=".csv,text/csv" onChange={(event) => setSelectedFile(event.target.files?.[0] ?? null)} /><span>{selectedFile ? selectedFile.name : "انتخاب فایل CSV"}</span></label><button className="primary upload-action" disabled={!selectedFile} onClick={() => void prepareDataset()}>بارگذاری و شناسایی رویدادها</button></>}
-          {datasetId && eventsCount > 0 && <>
+          {datasetId && eventsDatasetId !== datasetId && <p role="status">در حال دریافت فهرست رویدادهای همین فایل...</p>}
+          {datasetId && eventsDatasetId === datasetId && eventsCount > 0 && <>
             <label className="event-picker">رویداد<select value={selectedEventKey} onChange={(event) => setSelectedEventKey(event.target.value)}>{events.map((item) => <option key={item.event_key} value={item.event_key} disabled={!item.has_pre_promotion_history}>فروشگاه {item.store_id} · کالا {item.upc} · {item.start_date} تا {item.end_date}{item.is_representative ? " · رویداد پیشنهادی" : ""}{!item.has_pre_promotion_history ? " · بدون سابقهٔ قبل از رویداد" : ""}</option>)}</select></label>
             <div className="event-pagination"><button className="secondary" disabled={eventsOffset === 0 || loading} onClick={() => void loadPromotionsForDataset(datasetId, Math.max(0, eventsOffset - 100)).catch((caught) => setError(caught instanceof Error ? caught.message : "فهرست رویدادها بارگذاری نشد."))}>صفحهٔ قبل</button><span>{faNumber(eventsOffset + 1)}–{faNumber(Math.min(eventsOffset + 100, eventsCount))} از {faNumber(eventsCount)}</span><button className="secondary" disabled={!eventsHasMore || loading} onClick={() => void loadPromotionsForDataset(datasetId, eventsOffset + 100).catch((caught) => setError(caught instanceof Error ? caught.message : "فهرست رویدادها بارگذاری نشد."))}>صفحهٔ بعد</button></div>
-            <button className="primary upload-action" disabled={!selectedEventKey} onClick={() => void createSelectedReport()}>ساخت گزارش این رویداد</button>
+            <button className="primary upload-action" disabled={eventsDatasetId !== datasetId || !selectedEventKey || loading} onClick={() => void createSelectedReport()}>ساخت گزارش این رویداد</button>
           </>}
           <small>فایل از نظر تاریخ، فروش، تکرار ردیف و وضعیت پروموشن کنترل می‌شود.</small>
         </section>}
@@ -336,7 +434,7 @@ export default function Home() {
         )}
         {summary && active === "readiness" && <Readiness quality={summary.quality} />}
         {summary && audit && active === "promotion" && <><div className="report-toolbar"><span>شناسه گزارش: {reportId}</span></div><Promotion audit={audit} warnings={warningItems} trend={chartData} onDownload={() => window.open(`${API_BASE}/v1/reports/${reportId}/pdf`, "_blank", "noopener,noreferrer")} /></>}
-        {active === "history" && <section className="panel"><h2>گزارش‌های ذخیره‌شده</h2>{reports.length === 0 && <p>هنوز گزارشی ذخیره نشده است.</p>}{reports.map((report) => <div className="report-history-row" key={report.report_id}><span className="mono">{report.report_id}</span><span>{report.analysis_type === "randomized_experiment" ? "آزمایش با گروه کنترل" : "ممیزی خرده‌فروشی"}</span><span>{report.status === "ready" ? "آماده" : report.status === "failed" ? "نیازمند تلاش مجدد" : "در حال پردازش"}</span><a className="secondary" href={reportHref(report)}>باز کردن گزارش</a></div>)}</section>}
+        {active === "history" && <section className="panel"><h2>گزارش‌های ذخیره‌شده</h2>{historyError && <div className="history-error" role="status"><strong>فهرست گزارش‌ها به‌روز نشد</strong><p>{historyError}</p><button className="secondary" onClick={() => void refreshReports()}>تلاش دوباره برای دریافت فهرست</button></div>}{reports.length === 0 && !historyError && <p>هنوز گزارشی ذخیره نشده است.</p>}{reports.map((report) => <div className="report-history-row" key={report.report_id}><span className="mono">{report.report_id}</span><span>{report.analysis_type === "randomized_experiment" ? "آزمایش با گروه کنترل" : "ممیزی خرده‌فروشی"}</span><span>{report.status === "ready" ? "آماده" : report.status === "failed" ? "نیازمند تلاش مجدد" : "در حال پردازش"}</span><a className="secondary" href={reportHref(report)}>باز کردن گزارش</a></div>)}</section>}
       </section>
     </main>
   );

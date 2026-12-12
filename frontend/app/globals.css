@@ -92,3 +92,25 @@ html, body { width:100%; height:100%; overflow:hidden; }
 .experiment-empty small { display:block; color:var(--muted); font-size:9px; margin-top:12px; }
 @media (max-width:1050px) { .experiment-comparison-grid { grid-template-columns:1fr 1fr; } .experiment-controls { grid-template-columns:1fr 1fr; } .experiment-controls>div { grid-column:1/-1; } }
 @media (max-width:700px) { .experiment-comparison-grid,.experiment-controls { grid-template-columns:1fr; } .experiment-verdict { align-items:flex-start; flex-direction:column; } .experiment-report-id { text-align:right; direction:ltr; } .spend-bar-row { grid-template-columns:95px minmax(65px,1fr) 75px; gap:8px; font-size:9px; } .benchmark-provenance { grid-template-columns:1fr; gap:4px; } }
+.nav-item:focus-visible,
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+summary:focus-visible {
+  outline: 3px solid #00a996;
+  outline-offset: 3px;
+}
+
+.history-error {
+  margin: 14px 0;
+  padding: 14px 16px;
+  border: 1px solid #e8c18a;
+  border-radius: 12px;
+  background: #fff8eb;
+  color: #593a0b;
+}
+
+.history-error p {
+  margin: 6px 0 12px;
+}

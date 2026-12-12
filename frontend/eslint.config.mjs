@@ -10,7 +10,7 @@ const config = [
     ...nextPlugin.flatConfig.coreWebVitals,
     settings: { next: { rootDir: "." } },
   },
-  { languageOptions: { globals: { process: "readonly", window: "readonly", document: "readonly", fetch: "readonly", URL: "readonly", URLSearchParams: "readonly", setTimeout: "readonly", FormData: "readonly", File: "readonly", console: "readonly" } } },
+  { languageOptions: { globals: { process: "readonly", window: "readonly", document: "readonly", fetch: "readonly", URL: "readonly", URLSearchParams: "readonly", setTimeout: "readonly", clearTimeout: "readonly", FormData: "readonly", File: "readonly", console: "readonly", AbortController: "readonly", DOMException: "readonly" } } },
   { files: ["**/*.tsx"], plugins: { "react-hooks": hooks }, rules: {
     "react-hooks/rules-of-hooks": "error", "react-hooks/exhaustive-deps": "error",
   } },
