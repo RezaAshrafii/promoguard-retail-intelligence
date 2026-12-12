@@ -292,10 +292,14 @@ def _save_report(report: dict[str, object]) -> None:
     _store().put("report", str(report["report_id"]), report)
 
 
-def _source_notes(dataset_name: str | None) -> list[str]:
-    """Return prominent provenance caveats for derived benchmark fixtures."""
-    name = (dataset_name or "").lower()
-    if "week-index-not-real-dates" not in name:
+def _source_notes(provenance: dict[str, object] | None) -> list[str]:
+    """Return benchmark caveats only when a versioned sidecar matches source bytes."""
+    if (
+        not isinstance(provenance, dict)
+        or provenance.get("schema_version") != "2.0.0"
+        or not str(provenance.get("source_dataset", "")).startswith("dunnhumby The Complete Journey")
+        or not provenance.get("output_sha256")
+    ):
         return []
     return [
         (
@@ -307,6 +311,33 @@ def _source_notes(dataset_name: str | None) -> list[str]:
             "پروموشن یعنی کالا در دست‌کم یک فروشگاه در خبرنامه یا نمایش بوده است."
         ),
     ]
+
+
+def _read_source_provenance(path: Path, content_sha256: str) -> dict[str, object] | None:
+    """Load only recognized versioned sidecars whose output hash matches the CSV bytes."""
+    sidecar = path.with_suffix(".metadata.json")
+    try:
+        metadata = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if (
+        not isinstance(metadata, dict)
+        or metadata.get("schema_version") != "2.0.0"
+        or metadata.get("output_sha256") != content_sha256
+        or not isinstance(metadata.get("source_sha256"), str)
+        or len(str(metadata.get("source_sha256"))) != 64
+        or any(char not in "0123456789abcdef" for char in str(metadata.get("source_sha256")).lower())
+    ):
+        return None
+    return {
+        key: metadata[key]
+        for key in (
+            "schema_version", "source_dataset", "source_file", "source_sha256",
+            "output_sha256", "derivation_method", "source_url", "official_dataset_page",
+            "display_date_warning", "aggregation_warning", "limitation", "license_status",
+        )
+        if key in metadata
+    }
 
 
 def _write_snapshot(path: Path, content: bytes) -> None:
@@ -500,7 +531,14 @@ def import_dataset_path(request: DatasetImportRequest) -> dict[str, object]:
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail="حجم فایل از حد مجاز بیشتر است.")
     _panel, quality = _quality_for_bytes(content)
-    dataset_id = hashlib.sha256(content).hexdigest()[:24]
+    content_sha256 = hashlib.sha256(content).hexdigest()
+    provenance = _read_source_provenance(resolved_path, content_sha256)
+    provenance_sha256 = (
+        hashlib.sha256(_stable_json_bytes(provenance)).hexdigest()
+        if provenance is not None
+        else None
+    )
+    dataset_id = content_sha256[:24]
     UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
     snapshot = UPLOAD_ROOT / f"{dataset_id}.csv"
     _write_snapshot(snapshot, content)
@@ -512,6 +550,8 @@ def import_dataset_path(request: DatasetImportRequest) -> dict[str, object]:
         "path": str(snapshot),
         "quality": quality,
         "status": "ready" if quality["valid"] else "rejected",
+        "provenance": provenance,
+        "provenance_sha256": provenance_sha256,
     }
     _store().put("dataset", dataset_id, record)
     return {key: value for key, value in record.items() if key != "path"}
@@ -664,6 +704,7 @@ def _dashboard_summary_for_path(
     dataset_name: str | None = None,
     *,
     panel: pd.DataFrame | None = None,
+    source_provenance: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Return one stable, manager-facing payload for the web dashboard.
 
@@ -715,7 +756,8 @@ def _dashboard_summary_for_path(
         ],
         "trend": trend_records,
         "dataset_name": dataset_name or Path(input_path).name,
-        "source_notes": _source_notes(dataset_name or Path(input_path).name),
+        "source_provenance": source_provenance,
+        "source_notes": _source_notes(source_provenance),
     }
 
 
@@ -724,6 +766,7 @@ def _report_cache_key(
     selected_event: dict[str, object] | None,
     *,
     selection_mode: str = "manual",
+    provenance_sha256: str | None = None,
 ) -> str:
     """Isolate cached analytics by exact source bytes, campaign and logic versions."""
     event_for_key = selected_event or {}
@@ -747,6 +790,7 @@ def _report_cache_key(
         "result_schema": REPORT_RESULT_SCHEMA_VERSION,
         "cache_envelope_version": RETAIL_CACHE_ENVELOPE_VERSION,
         "analysis_type": "promotion_audit",
+        "source_provenance_sha256": provenance_sha256,
     }
     return hashlib.sha256(
         json.dumps(cache_identity, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
@@ -857,9 +901,14 @@ def _run_report(
             resolved_request = select_representative_event(panel)
         else:
             resolved_request = selected_event
+        source_provenance = dataset.get("provenance")
+        provenance_sha256 = dataset.get("provenance_sha256")
         requested_event = _normalized_event(resolved_request)
         cache_key = _report_cache_key(
-            str(dataset["sha256"]), requested_event, selection_mode=selection_mode
+            str(dataset["sha256"]),
+            requested_event,
+            selection_mode=selection_mode,
+            provenance_sha256=(str(provenance_sha256) if provenance_sha256 else None),
         )
         cache_path = REPORT_ROOT / "cache" / f"{cache_key}.json"
         result = None
@@ -880,6 +929,7 @@ def _run_report(
                         ).hexdigest()
                         and metadata.get("result_schema") == REPORT_RESULT_SCHEMA_VERSION
                         and metadata.get("cache_envelope_version") == RETAIL_CACHE_ENVELOPE_VERSION
+                        and metadata.get("source_provenance_sha256") == provenance_sha256
                         and metadata.get("selection_mode") == selection_mode
                         and metadata.get("requested_event") == requested_event
                         and metadata.get("resolved_event") == requested_event
@@ -914,6 +964,9 @@ def _run_report(
                 resolved_request,
                 str(dataset["filename"]),
                 panel=panel,
+                source_provenance=(
+                    source_provenance if isinstance(source_provenance, dict) else None
+                ),
             )
             validated = validate_retail_report_result(
                 result,
@@ -940,6 +993,7 @@ def _run_report(
                     "policy_sha256": policy_sha256,
                     "result_schema": REPORT_RESULT_SCHEMA_VERSION,
                     "cache_envelope_version": RETAIL_CACHE_ENVELOPE_VERSION,
+                    "source_provenance_sha256": provenance_sha256,
                     "requested_event": requested_event,
                     "resolved_event": resolved_event,
                     "result_sha256": _retail_result_hash(result),

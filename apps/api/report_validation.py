@@ -40,6 +40,7 @@ class RetailReportResult(BaseModel):
     trend: list[TrendPoint]
     dataset_name: str = Field(min_length=1)
     source_notes: list[str]
+    source_provenance: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def verify_internal_consistency(self) -> RetailReportResult:

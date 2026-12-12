@@ -366,6 +366,58 @@ def test_controlled_path_import_uses_the_same_dataset_contract(tmp_path: Path, m
     assert response.json()["filename"] == "weekly_panel.csv"
 
 
+def test_controlled_import_uses_only_hash_matched_versioned_provenance(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import hashlib
+
+    panel = pd.DataFrame(
+        {
+            "week_end_date": pd.date_range("2023-01-01", periods=70, freq="7D"),
+            "store_id": "1",
+            "upc": "10",
+            "units": [10.0] * 55 + [20.0, 20.0] + [10.0] * 13,
+            "promotion_flag": [0] * 55 + [1, 1] + [0] * 13,
+        }
+    )
+    dataset_root = tmp_path / "data"
+    dataset_root.mkdir()
+    path = dataset_root / "derived.csv"
+    panel.to_csv(path, index=False)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    path.with_suffix(".metadata.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "2.0.0",
+                "source_dataset": "dunnhumby The Complete Journey derived weekly promotion-sales aggregate",
+                "source_file": "public-source.zip",
+                "source_sha256": "a" * 64,
+                "output_sha256": digest,
+                "derivation_method": "coupon_product_campaign_day_intersection",
+                "display_date_warning": "Synthetic display dates only.",
+                "aggregation_warning": "Aggregated all stores.",
+                "license_status": "review_required_before_external_or_commercial_use",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(api_module, "LOCAL_DATA_ROOT", dataset_root.resolve())
+    client = TestClient(app)
+    dataset = client.post("/v1/datasets/import-path", json={"input_path": str(path)}).json()
+    created = client.post("/v1/reports", json={"dataset_id": dataset["dataset_id"]}).json()
+    report = client.get(f"/v1/reports/{created['report_id']}").json()
+    assert report["status"] == "ready"
+    assert report["result"]["source_provenance"]["source_sha256"] == "a" * 64
+    assert report["result"]["source_notes"]
+
+    path.with_suffix(".metadata.json").write_text(
+        '{"schema_version":"2.0.0","output_sha256":"wrong"}', encoding="utf-8"
+    )
+    invalid = client.post("/v1/datasets/import-path", json={"input_path": str(path)}).json()
+    assert invalid["status"] == "ready"
+    assert api_module._dataset_record(invalid["dataset_id"])["provenance"] is None
+
+
 def test_report_rejects_partial_selected_event_key() -> None:
     response = TestClient(app).post(
         "/v1/reports", json={"dataset_id": "dataset-123", "store_id": "1"}
