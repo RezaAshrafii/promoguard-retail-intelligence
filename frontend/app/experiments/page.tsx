@@ -341,12 +341,15 @@ export default function ExperimentsPage() {
   const malformedHeterogeneityTests = rawHeterogeneityTests !== undefined
     && (!Array.isArray(rawHeterogeneityTests) || rawHeterogeneityTests.length !== 2 || heterogeneityTests.length !== rawHeterogeneityTests.length);
   const primary = summary?.comparisons.filter((item) => item.contrast_type === "treatment_vs_control") ?? [];
+  const mensVsControl = summary?.comparisons.find((item) => item.treatment_arm === "Mens E-Mail" && item.control_arm === "No E-Mail");
+  const womensVsControl = summary?.comparisons.find((item) => item.treatment_arm === "Womens E-Mail" && item.control_arm === "No E-Mail");
+  const referenceControlMean = mensVsControl?.control_mean_per_person ?? womensVsControl?.control_mean_per_person ?? null;
   const spends = [
-    { label: "بدون ایمیل", value: summary?.comparisons[0]?.control_mean_per_person ?? 0 },
-    { label: "ایمیل مردانه", value: summary?.comparisons[0]?.treatment_mean_per_person ?? 0 },
-    { label: "ایمیل زنانه", value: summary?.comparisons[1]?.treatment_mean_per_person ?? 0 },
+    { label: "بدون ایمیل", value: referenceControlMean },
+    { label: "ایمیل مردانه", value: mensVsControl?.treatment_mean_per_person ?? null },
+    { label: "ایمیل زنانه", value: womensVsControl?.treatment_mean_per_person ?? null },
   ];
-  const maxSpend = Math.max(...spends.map((item) => item.value), 0.01);
+  const maxSpend = Math.max(...spends.map((item) => item.value ?? 0), 0.01);
   const bothTreatmentsPositive = primary.length === 2 && primary.every((item) => item.statistical_direction_status === "positive_evidence_vs_zero");
   const bothTreatmentsNegative = primary.length === 2 && primary.every((item) => item.statistical_direction_status === "negative_evidence_vs_zero");
 
@@ -422,7 +425,7 @@ export default function ExperimentsPage() {
 
           {summary.primary_outcome.name === "spend" && <section className="panel spend-panel">
             <div className="panel-heading"><div><h2>میانگین خرید ثبت‌شده برای هر نفر</h2><p>هر نفر بر اساس گروهی سنجیده شده که به آن تخصیص یافته است.</p></div><span>دلار آمریکا</span></div>
-            <div className="spend-bars">{spends.map((item, index) => <div className="spend-bar-row" key={item.label}><span>{item.label}</span><div className="spend-bar-track"><i className={index === 0 ? "control-bar" : "treatment-bar"} style={{ width: `${Math.max(2, (item.value / maxSpend) * 100)}%` }} /></div><strong>{money(item.value)}</strong></div>)}</div>
+            <div className="spend-bars">{spends.map((item, index) => <div className="spend-bar-row" key={item.label}><span>{item.label}</span><div className="spend-bar-track">{item.value !== null && <i className={index === 0 ? "control-bar" : "treatment-bar"} style={{ width: `${Math.max(2, (item.value / maxSpend) * 100)}%` }} />}</div><strong>{item.value === null ? "میانگین موجود نیست" : money(item.value)}</strong></div>)}</div>
           </section>}
 
           <section className="experiment-comparison-grid">

@@ -537,11 +537,29 @@ def build_experiment_report_pdf(report: dict[str, Any]) -> bytes:
     ])))
 
     story.append(para("نتیجهٔ سه مقایسهٔ ازپیش‌تعیین‌شده", heading))
+    comparison_by_key = {}
+    for item in result.get("comparisons", []):
+        treatment_arm = item.get("treatment_arm")
+        control_arm = item.get("control_arm")
+        contrast_type = item.get("contrast_type") or (
+            "treatment_vs_control" if control_arm == "No E-Mail" else
+            "treatment_vs_treatment" if control_arm == "Womens E-Mail" else None
+        )
+        if treatment_arm and control_arm and contrast_type:
+            comparison_by_key[(treatment_arm, control_arm, contrast_type)] = item
+    comparison_order = (
+        ("Mens E-Mail", "No E-Mail", "treatment_vs_control"),
+        ("Womens E-Mail", "No E-Mail", "treatment_vs_control"),
+        ("Mens E-Mail", "Womens E-Mail", "treatment_vs_treatment"),
+    )
     result_rows = [[
         para("مقایسه", header), para("اثر به‌ازای هر نفر", header),
         para("بازهٔ هم‌زمان ۹۵٪", header), para("وضعیت", header),
     ]]
-    for item in result.get("comparisons", []):
+    for key in comparison_order:
+        item = comparison_by_key.get(key)
+        if item is None:
+            continue
         first = arm_fa.get(item.get("treatment_arm"), item.get("treatment_arm", "نامشخص"))
         second = arm_fa.get(item.get("control_arm"), item.get("control_arm", "نامشخص"))
         if item.get("statistical_direction_status") == "positive_evidence_vs_zero":
@@ -568,15 +586,17 @@ def build_experiment_report_pdf(report: dict[str, Any]) -> bytes:
 
     story.append(para("میانگین پیامد اصلی در هر گروه", heading))
     means_rows = [[para("گروه", header), para("میانگین پیامد", header), para("واحد", header)]]
-    for item in result.get("comparisons", [])[:2]:
-        arm = item.get("treatment_arm")
+    for arm in ("Mens E-Mail", "Womens E-Mail"):
+        item = comparison_by_key.get((arm, "No E-Mail", "treatment_vs_control"))
+        if item is None:
+            continue
         means_rows.append([
             para(arm_fa.get(arm, arm or "نامشخص"), cell),
             ltr_para(effect(item.get("treatment_mean_per_person")), ltr_cell),
             para(outcome.get("unit", "به‌ازای هر فرد تخصیص‌یافته"), cell),
         ])
-    if result.get("comparisons"):
-        control_mean = result["comparisons"][0].get("control_mean_per_person")
+    if comparison_by_key:
+        control_mean = comparison_by_key.get(("Mens E-Mail", "No E-Mail", "treatment_vs_control"), {}).get("control_mean_per_person")
         means_rows.append([para("بدون ایمیل", cell), ltr_para(effect(control_mean), ltr_cell), para(outcome.get("unit", "به‌ازای هر فرد تخصیص‌یافته"), cell)])
     story.append(Table(means_rows, colWidths=[48 * mm, 48 * mm, 74 * mm], repeatRows=1, style=TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), INK), ("GRID", (0, 0), (-1, -1), 0.4, LINE),

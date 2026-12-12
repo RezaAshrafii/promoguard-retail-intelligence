@@ -93,6 +93,19 @@
   promoted neighbor as a comparator, and ranks at most three candidates by observed unit decline.
   It does not estimate a substitution effect because assortment changes, category demand shifts,
   price changes, and unobserved confounders remain possible.
+
+Hillstrom result-contract notes:
+
+- The three declared comparisons are identified by `(treatment_arm, control_arm, contrast_type)`;
+  display and PDF order is reconstructed from those keys, not the array position. The two
+  treatment-versus-holdout comparisons must report the same holdout mean.
+- A subgroup cell with zero assigned rows is valid only as an `insufficient_sample` result with
+  interpretation disabled and no estimate or confidence bounds. A one-row cell also has no
+  interval. Zero count is distinct from a missing count. The primary full-sample comparison still
+  requires a positive usable sample in each arm.
+- The full declared families remain 3 primary comparisons, 14 exploratory subgroup contrasts, and
+  2 heterogeneity tests; a sparse subgroup does not shrink the multiplicity family. A retry is
+  bound to the original source SHA-256; if the source changed, the caller must create a fresh report.
 - A positive units-difference interval returns `candidate_for_controlled_test`; a negative interval
   returns `deprioritize_and_investigate`; blockers or an interval crossing zero return
   `needs_more_evidence`. The output never approves rollout, identifies causal effect, or estimates

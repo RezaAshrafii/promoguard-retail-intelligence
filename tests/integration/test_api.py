@@ -39,6 +39,8 @@ def valid_hillstrom_result(source_sha256: str) -> dict:
             "treatment_n": 4,
             "control_n": 4,
             "incremental_effect_per_person": 0.1,
+            "control_mean_per_person": 2.0,
+            "treatment_mean_per_person": 2.1,
         }
         for treatment, control, contrast_type in (
             ("Mens E-Mail", "No E-Mail", "treatment_vs_control"),
@@ -54,6 +56,14 @@ def valid_hillstrom_result(source_sha256: str) -> dict:
             "treatment_n": 4,
             "control_n": 4,
             "interpretation_allowed": False,
+            "status": "insufficient_sample",
+            "treatment_mean_per_person": 1.0,
+            "control_mean_per_person": 1.0,
+            "estimated_effect_per_person": 0.0,
+            "estimated_effect_per_1000_people": 0.0,
+            "standard_error_per_person": 0.0,
+            "familywise_ci_lower_per_person": 0.0,
+            "familywise_ci_upper_per_person": 0.0,
         }
         for history_segment in HISTORY_SEGMENTS
         for treatment in TREATMENT_SEGMENTS
@@ -407,7 +417,8 @@ def test_failed_experiment_retry_preserves_configuration_and_report_type(
                      }}
     previous = {"report_id": "rpt_failed_experiment", "dataset_id": "hillstrom-test",
                 "analysis_type": "randomized_experiment", "status": "failed", "progress": 20,
-                "configuration": {"analysis": configuration}, "result": None}
+                "configuration": {"analysis": configuration,
+                                   "source_sha256": api_module.hillstrom_sha256_file(source)}, "result": None}
     api_module._save_report(previous)
     response = client.post("/v1/reports/rpt_failed_experiment/retry")
     assert response.status_code == 202
@@ -418,6 +429,23 @@ def test_failed_experiment_retry_preserves_configuration_and_report_type(
     assert api_module._store().get("report", previous["report_id"])["status"] == "failed"
 
 
+def test_failed_experiment_retry_rejects_changed_source(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "hillstrom.csv"
+    source.write_text("changed source", encoding="utf-8")
+    monkeypatch.setattr(api_module, "HILLSTROM_DATASET_PATH", source)
+    monkeypatch.setattr(api_module, "RUNTIME_ROOT", tmp_path / "runtime")
+    configuration = {"primary_outcome": "spend", "minimum_effect_per_person": None, "financial_assumptions": None}
+    previous = {
+        "report_id": "rpt_changed_source", "dataset_id": "hillstrom-old",
+        "analysis_type": "randomized_experiment", "status": "failed", "progress": 20,
+        "configuration": {"analysis": configuration, "source_sha256": "a" * 64}, "result": None,
+    }
+    api_module._save_report(previous)
+    response = client.post("/v1/reports/rpt_changed_source/retry")
+    assert response.status_code == 409
+    assert "گزارش تازه" in response.json()["detail"]
+
+
 @pytest.mark.parametrize("analysis", [None, {"primary_outcome": "unknown"}])
 def test_failed_experiment_retry_rejects_unrecoverable_settings(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, analysis: object,
@@ -426,7 +454,7 @@ def test_failed_experiment_retry_rejects_unrecoverable_settings(
     api_module._save_report({
         "report_id": "rpt_bad_config", "dataset_id": "hillstrom-test",
         "analysis_type": "randomized_experiment", "status": "failed", "progress": 20,
-        "configuration": {"analysis": analysis}, "result": None,
+                "configuration": {"analysis": analysis, "source_sha256": "a" * 64}, "result": None,
     })
     assert client.post("/v1/reports/rpt_bad_config/retry").status_code == 422
 
@@ -621,6 +649,42 @@ def test_hillstrom_result_contract_rejects_malformed_nested_tests_and_non_finite
     non_finite = copy.deepcopy(result)
     non_finite["comparisons"][0]["incremental_effect_per_person"] = float("nan")
     assert not api_module._valid_hillstrom_result(non_finite, "a" * 64)
+
+
+def test_hillstrom_result_comparison_order_is_keyed_and_control_mean_must_agree() -> None:
+    import copy
+
+    result = valid_hillstrom_result("a" * 64)
+    result["comparisons"] = list(reversed(result["comparisons"]))
+    assert api_module._valid_hillstrom_result(result, "a" * 64)
+
+    inconsistent = copy.deepcopy(result)
+    mens = next(item for item in inconsistent["comparisons"] if item["treatment_arm"] == "Mens E-Mail" and item["control_arm"] == "No E-Mail")
+    mens["control_mean_per_person"] = 9.0
+    assert not api_module._valid_hillstrom_result(inconsistent, "a" * 64)
+
+
+def test_hillstrom_result_accepts_empty_subgroup_arm_only_as_uninterpretable_null() -> None:
+    import copy
+
+    result = valid_hillstrom_result("a" * 64)
+    contrast = result["subgroup_analysis"]["contrasts"][0]
+    contrast.update(
+        treatment_n=0,
+        treatment_mean_per_person=None,
+        estimated_effect_per_person=None,
+        estimated_effect_per_1000_people=None,
+        standard_error_per_person=None,
+        familywise_ci_lower_per_person=None,
+        familywise_ci_upper_per_person=None,
+        status="insufficient_sample",
+        interpretation_allowed=False,
+    )
+    assert api_module._valid_hillstrom_result(result, "a" * 64)
+
+    fabricated = copy.deepcopy(result)
+    fabricated["subgroup_analysis"]["contrasts"][0]["estimated_effect_per_person"] = 0.0
+    assert not api_module._valid_hillstrom_result(fabricated, "a" * 64)
 
 
 def test_malformed_upload_is_reported_without_analysis(client: TestClient) -> None:

@@ -39,6 +39,7 @@ from promoguard.data.intake import assess_partner_intake
 from promoguard.data.panel import load_weekly_panel, read_panel_csv, validate_canonical_panel
 from promoguard.experiments.hillstrom import (
     HILLSTROM_DATASET,
+    MINIMUM_ARM_SIZE_FOR_DECISION,
     HillstromAnalysisConfig,
     evaluate_hillstrom_csv,
 )
@@ -235,15 +236,26 @@ def _valid_hillstrom_result(result: object, expected_sha256: str) -> bool:
         if (
             not isinstance(item.get("treatment_n"), int)
             or isinstance(item.get("treatment_n"), bool)
-            or item["treatment_n"] <= 0
+            or item["treatment_n"] < 0
             or not isinstance(item.get("control_n"), int)
             or isinstance(item.get("control_n"), bool)
-            or item["control_n"] <= 0
+            or item["control_n"] < 0
         ):
             return False
         if not isinstance(item.get("incremental_effect_per_person"), (int, float)):
             return False
-    if actual_comparisons != expected_comparisons:
+    if actual_comparisons != expected_comparisons or len(actual_comparisons) != len(comparisons):
+        return False
+    control_means = [
+        item.get("control_mean_per_person")
+        for item in comparisons
+        if item.get("control_arm") == "No E-Mail"
+    ]
+    if (
+        len(control_means) != 2
+        or not all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in control_means)
+        or not math.isclose(float(control_means[0]), float(control_means[1]), rel_tol=1e-12, abs_tol=1e-12)
+    ):
         return False
     expected_contrasts = {
         (segment, treatment)
@@ -266,14 +278,38 @@ def _valid_hillstrom_result(result: object, expected_sha256: str) -> bool:
             item.get("control_arm") != "No E-Mail"
             or not isinstance(item.get("treatment_n"), int)
             or isinstance(item.get("treatment_n"), bool)
-            or item["treatment_n"] <= 0
+            or item["treatment_n"] < 0
             or not isinstance(item.get("control_n"), int)
             or isinstance(item.get("control_n"), bool)
-            or item["control_n"] <= 0
+            or item["control_n"] < 0
             or not isinstance(item.get("interpretation_allowed"), bool)
         ):
             return False
-    return actual_contrasts == expected_contrasts
+        treatment_n, control_n = item["treatment_n"], item["control_n"]
+        if item["interpretation_allowed"] != (
+            min(treatment_n, control_n) >= MINIMUM_ARM_SIZE_FOR_DECISION
+        ):
+            return False
+        if treatment_n == 0 and item.get("treatment_mean_per_person") is not None:
+            return False
+        if control_n == 0 and item.get("control_mean_per_person") is not None:
+            return False
+        if min(treatment_n, control_n) < 2:
+            if item.get("status") != "insufficient_sample" or any(
+                item.get(key) is not None
+                for key in (
+                    "estimated_effect_per_person", "estimated_effect_per_1000_people",
+                    "standard_error_per_person", "familywise_ci_lower_per_person",
+                    "familywise_ci_upper_per_person",
+                )
+            ):
+                return False
+        elif item.get("status") not in {
+            "positive_evidence_vs_zero", "negative_evidence_vs_zero",
+            "interval_crosses_zero", "insufficient_sample",
+        }:
+            return False
+    return actual_contrasts == expected_contrasts and len(actual_contrasts) == len(subgroup["contrasts"])
 
 
 def _store() -> PilotStore:
@@ -1114,21 +1150,23 @@ def _run_hillstrom_report(report_id: str) -> None:
         _save_report(report)
 
 
-@app.post("/v1/experiments/hillstrom/reports", response_model=ReportResponse, status_code=202)
-def create_hillstrom_report(
-    request: HillstromReportCreateRequest, background_tasks: BackgroundTasks
+def _enqueue_hillstrom_report(
+    configuration: HillstromAnalysisConfig,
+    background_tasks: BackgroundTasks,
+    *,
+    expected_source_sha256: str | None = None,
 ) -> dict[str, object]:
-    """Queue a randomized campaign evaluation of the locally available public dataset."""
-    try:
-        configuration = HillstromAnalysisConfig.model_validate(request.model_dump())
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
     if not HILLSTROM_DATASET_PATH.is_file():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="دادهٔ Hillstrom آماده نیست؛ ابتدا tools/download_hillstrom.py را اجرا کنید.",
         )
     source_hash = hillstrom_sha256_file(HILLSTROM_DATASET_PATH)
+    if expected_source_sha256 is not None and source_hash != expected_source_sha256:
+        raise HTTPException(
+            status_code=409,
+            detail="فایل benchmark نسبت به گزارش قبلی تغییر کرده؛ برای نسخهٔ فعلی گزارش تازه بسازید.",
+        )
     report_id = f"rpt_{uuid4().hex[:16]}"
     analysis_configuration = configuration.model_dump(mode="json")
     record: dict[str, object] = {
@@ -1151,6 +1189,18 @@ def create_hillstrom_report(
     _save_report(record)
     background_tasks.add_task(_run_hillstrom_report, report_id)
     return record
+
+
+@app.post("/v1/experiments/hillstrom/reports", response_model=ReportResponse, status_code=202)
+def create_hillstrom_report(
+    request: HillstromReportCreateRequest, background_tasks: BackgroundTasks
+) -> dict[str, object]:
+    """Queue a randomized campaign evaluation of the locally available public dataset."""
+    try:
+        configuration = HillstromAnalysisConfig.model_validate(request.model_dump())
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return _enqueue_hillstrom_report(configuration, background_tasks)
 @app.post("/v1/reports", response_model=ReportResponse, status_code=status.HTTP_202_ACCEPTED)
 def create_report(request: ReportCreateRequest, background_tasks: BackgroundTasks) -> dict[str, object]:
     dataset = _dataset_record(request.dataset_id)
@@ -1206,13 +1256,18 @@ def retry_report(report_id: str, background_tasks: BackgroundTasks) -> dict[str,
         raise HTTPException(status_code=409, detail="فقط تحلیل ناموفق قابل تلاش مجدد است.")
     if previous.get("analysis_type") == "randomized_experiment":
         analysis = (previous.get("configuration") or {}).get("analysis")
+        expected_sha256 = (previous.get("configuration") or {}).get("source_sha256")
         if not isinstance(analysis, dict):
             raise HTTPException(status_code=422, detail="تنظیمات گزارش قبلی قابل بازیابی نیست.")
+        if not isinstance(expected_sha256, str) or len(expected_sha256) != 64:
+            raise HTTPException(status_code=422, detail="هش منبع گزارش قبلی موجود نیست؛ گزارش تازه بسازید.")
         try:
-            request = HillstromReportCreateRequest.model_validate(analysis)
+            configuration = HillstromAnalysisConfig.model_validate(analysis)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="تنظیمات گزارش قبلی معتبر نیست؛ گزارش تازه‌ای بسازید.") from exc
-        return create_hillstrom_report(request, background_tasks)
+        return _enqueue_hillstrom_report(
+            configuration, background_tasks, expected_source_sha256=expected_sha256
+        )
     event = previous.get("selected_event") or {}
     return create_report(ReportCreateRequest(dataset_id=str(previous["dataset_id"]), **event), background_tasks)
 

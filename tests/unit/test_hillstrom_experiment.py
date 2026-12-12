@@ -127,6 +127,40 @@ def test_primary_effect_is_itt_and_includes_every_assigned_row() -> None:
     assert any("global heterogeneity test" in item for item in subgroup["limitations"])
 
 
+def test_empty_pre_treatment_subgroup_cells_are_explicitly_unestimable() -> None:
+    result = evaluate_hillstrom_frame(hillstrom_fixture())
+    empty_cell = next(
+        item for item in result["subgroup_analysis"]["contrasts"]
+        if item["history_segment"] == "2) $100 - $200"
+        and item["treatment_arm"] == "Mens E-Mail"
+    )
+    assert empty_cell["treatment_n"] == 0
+    assert empty_cell["control_n"] == 0
+    assert empty_cell["status"] == "insufficient_sample"
+    assert empty_cell["interpretation_allowed"] is False
+    assert empty_cell["estimated_effect_per_person"] is None
+    assert empty_cell["familywise_ci_lower_per_person"] is None
+    assert empty_cell["familywise_ci_upper_per_person"] is None
+
+
+def test_one_observation_in_subgroup_does_not_produce_an_interval() -> None:
+    frame = hillstrom_fixture()
+    one_row = frame.loc[frame["segment"].eq("Mens E-Mail")].iloc[[0]].copy()
+    one_row["history_segment"] = "2) $100 - $200"
+    frame = pd.concat([frame, one_row], ignore_index=True)
+    result = evaluate_hillstrom_frame(frame)
+    contrast = next(
+        item for item in result["subgroup_analysis"]["contrasts"]
+        if item["history_segment"] == "2) $100 - $200"
+        and item["treatment_arm"] == "Mens E-Mail"
+    )
+    assert contrast["treatment_n"] == 1
+    assert contrast["status"] == "insufficient_sample"
+    assert contrast["estimated_effect_per_person"] is None
+    assert contrast["familywise_ci_lower_per_person"] is None
+    assert contrast["familywise_ci_upper_per_person"] is None
+
+
 def test_bootstrap_goal_preserves_insufficient_sample_with_declared_goal() -> None:
     result = evaluate_hillstrom_frame(hillstrom_fixture(), HillstromAnalysisConfig(minimum_effect_per_person=1))
     for comparison in result["comparisons"]:
