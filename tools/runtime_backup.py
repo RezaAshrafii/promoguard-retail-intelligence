@@ -69,7 +69,9 @@ def _runtime_files(root: Path) -> list[Path]:
                     raise ValueError("Symlinks are not allowed in runtime backup")
             for filename in filenames:
                 candidate = current_path / filename
-                if candidate.is_symlink() or not candidate.is_file():
+                if candidate.is_symlink():
+                    raise ValueError("Symlinks are not allowed in runtime backup")
+                if not candidate.is_file():
                     raise ValueError("Only regular files are allowed in runtime backup")
                 files.append(candidate)
     return sorted(files, key=lambda path: path.relative_to(root).as_posix())
