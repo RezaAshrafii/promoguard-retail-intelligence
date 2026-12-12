@@ -19,8 +19,6 @@ def isolate_runtime(tmp_path, monkeypatch):
     monkeypatch.setattr(api_module, "RUNTIME_ROOT", tmp_path / "runtime")
     monkeypatch.setattr(api_module, "UPLOAD_ROOT", tmp_path / "runtime" / "datasets")
     monkeypatch.setattr(api_module, "REPORT_ROOT", tmp_path / "runtime" / "reports")
-    api_module.DATASETS.clear()
-    api_module.REPORTS.clear()
 
 
 def upload_fixture(client, *, personal=False):
@@ -39,8 +37,6 @@ def test_restart_preserves_dataset_report_history_and_pdf():
     dataset = upload_fixture(client).json()
     created = client.post("/v1/reports", json={"dataset_id": dataset["dataset_id"]}).json()
     before = client.get(f"/v1/reports/{created['report_id']}").json()
-    api_module.DATASETS.clear()
-    api_module.REPORTS.clear()
     with TestClient(app) as restarted:
         after = restarted.get(f"/v1/reports/{created['report_id']}").json()
         assert after == before
@@ -93,6 +89,33 @@ def test_personal_columns_rejected_before_storage():
     response = upload_fixture(TestClient(app), personal=True)
     assert response.status_code == 422
     assert not api_module.UPLOAD_ROOT.exists()
+
+
+def test_two_api_lifespans_cannot_own_the_same_runtime():
+    with (
+        TestClient(app),
+        pytest.raises(RuntimeError, match="فقط یک worker"),
+        TestClient(app),
+    ):
+        pass
+
+
+def test_result_snapshot_failure_never_marks_report_ready(monkeypatch):
+    client = TestClient(app)
+    dataset = upload_fixture(client).json()
+    original_write = api_module._write_snapshot
+
+    def fail_final_snapshot(path: Path, content: bytes) -> None:
+        if path.name.startswith("rpt_") and path.suffix == ".json":
+            raise OSError("simulated disk full")
+        original_write(path, content)
+
+    monkeypatch.setattr(api_module, "_write_snapshot", fail_final_snapshot)
+    created = client.post("/v1/reports", json={"dataset_id": dataset["dataset_id"]}).json()
+    report = client.get(f"/v1/reports/{created['report_id']}").json()
+    assert report["status"] == "failed"
+    assert report["result"] is None
+    assert client.get(f"/v1/reports/{created['report_id']}/pdf").status_code == 409
 
 
 def test_unexpected_worker_error_is_persisted_without_internal_details(monkeypatch):
@@ -220,8 +243,6 @@ def test_upload_dataset_report_and_pdf_lifecycle(tmp_path: Path, monkeypatch) ->
     monkeypatch.setattr(api_module, "RUNTIME_ROOT", tmp_path / "runtime")
     monkeypatch.setattr(api_module, "UPLOAD_ROOT", tmp_path / "runtime" / "datasets")
     monkeypatch.setattr(api_module, "REPORT_ROOT", tmp_path / "runtime" / "reports")
-    api_module.DATASETS.clear()
-    api_module.REPORTS.clear()
 
     content = panel.to_csv(index=False).encode("utf-8")
     client = TestClient(app)
@@ -320,7 +341,6 @@ def test_controlled_path_import_uses_the_same_dataset_contract(tmp_path: Path, m
     path = dataset_root / "weekly_panel.csv"
     panel.to_csv(path, index=False)
     monkeypatch.setattr(api_module, "LOCAL_DATA_ROOT", dataset_root.resolve())
-    api_module.DATASETS.clear()
 
     response = TestClient(app).post("/v1/datasets/import-path", json={"input_path": str(path)})
 

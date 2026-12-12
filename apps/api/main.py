@@ -32,7 +32,7 @@ from apps.api.contracts import (
     ReportResponse,
 )
 from apps.api.report_validation import validate_retail_report_result
-from apps.api.storage import PilotStore
+from apps.api.storage import PilotStore, RuntimeOwnershipLock
 from promoguard import __version__
 from promoguard.data.intake import assess_partner_intake
 from promoguard.data.panel import load_weekly_panel, read_panel_csv, validate_canonical_panel
@@ -75,9 +75,8 @@ HILLSTROM_DATASET_PATH = LOCAL_DATA_ROOT / "raw" / "hillstrom" / "hillstrom-emai
 RUNTIME_ROOT = (REPOSITORY_ROOT / "tmp" / "product-runtime").resolve()
 UPLOAD_ROOT = RUNTIME_ROOT / "datasets"
 REPORT_ROOT = RUNTIME_ROOT / "reports"
-DATASETS: dict[str, dict[str, object]] = {}
-REPORTS: dict[str, dict[str, object]] = {}
 LOGGER = logging.getLogger(__name__)
+_RUNTIME_LOCK: RuntimeOwnershipLock | None = None
 
 
 def _contains_only_finite_json_values(value: object) -> bool:
@@ -290,7 +289,6 @@ def _report_record(report_id: str) -> dict[str, object] | None:
 
 def _save_report(report: dict[str, object]) -> None:
     _store().put("report", str(report["report_id"]), report)
-    REPORTS[str(report["report_id"])] = report
 
 
 def _source_notes(dataset_name: str | None) -> list[str]:
@@ -322,8 +320,16 @@ def _write_snapshot(path: Path, content: bytes) -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    _store().recover_interrupted()
-    yield
+    global _RUNTIME_LOCK
+    lock = RuntimeOwnershipLock(RUNTIME_ROOT)
+    lock.acquire()
+    _RUNTIME_LOCK = lock
+    try:
+        _store().recover_interrupted()
+        yield
+    finally:
+        lock.release()
+        _RUNTIME_LOCK = None
 
 app = FastAPI(
     title="PromoGuard API",
@@ -480,7 +486,6 @@ async def create_dataset(file: Annotated[UploadFile, File(description="فایل 
         "quality": quality,
         "status": "ready" if quality["valid"] else "rejected",
     }
-    DATASETS[dataset_id] = record
     _store().put("dataset", dataset_id, record)
     return {key: value for key, value in record.items() if key != "path"}
 
@@ -502,7 +507,7 @@ def import_dataset_path(request: DatasetImportRequest) -> dict[str, object]:
     UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
     snapshot = UPLOAD_ROOT / f"{dataset_id}.csv"
     _write_snapshot(snapshot, content)
-    DATASETS[dataset_id] = {
+    record = {
         "dataset_id": dataset_id,
         "filename": resolved_path.name,
         "size_bytes": len(content),
@@ -511,8 +516,8 @@ def import_dataset_path(request: DatasetImportRequest) -> dict[str, object]:
         "quality": quality,
         "status": "ready" if quality["valid"] else "rejected",
     }
-    _store().put("dataset", dataset_id, DATASETS[dataset_id])
-    return {key: value for key, value in DATASETS[dataset_id].items() if key != "path"}
+    _store().put("dataset", dataset_id, record)
+    return {key: value for key, value in record.items() if key != "path"}
 
 
 @app.get("/v1/datasets/{dataset_id}", response_model=DatasetResponse)
@@ -946,8 +951,17 @@ def _run_report(
         report["progress"] = 90
         _save_report(report)
         REPORT_ROOT.mkdir(parents=True, exist_ok=True)
-        _write_snapshot(REPORT_ROOT / f"{report_id}.json", _stable_json_bytes(result))
-        report["result"] = result
+        result_path = REPORT_ROOT / f"{report_id}.json"
+        result_bytes = _stable_json_bytes(result)
+        _write_snapshot(result_path, result_bytes)
+        if not result_path.is_file():
+            raise OSError("گزارش ذخیره‌شده در دسترس نیست.")
+        persisted_result = json.loads(result_path.read_text(encoding="utf-8"))
+        report["result"] = validate_retail_report_result(
+            persisted_result,
+            expected_event=resolved_event,
+            expected_dataset_name=str(dataset["filename"]),
+        ).model_dump(mode="json")
         report["progress"] = 100
         report["status"] = "ready"
     except HTTPException:
@@ -1089,7 +1103,7 @@ def create_report(request: ReportCreateRequest, background_tasks: BackgroundTask
             "upc": request.upc,
             "start_date": request.start_date,
         }
-    REPORTS[report_id] = {
+    record = {
         "report_id": report_id,
         "dataset_id": request.dataset_id,
         "selected_event": selected_event,
@@ -1100,9 +1114,9 @@ def create_report(request: ReportCreateRequest, background_tasks: BackgroundTask
         "error": None,
         "created_at": datetime.now(UTC).isoformat(),
     }
-    _save_report(REPORTS[report_id])
+    _save_report(record)
     background_tasks.add_task(_run_report, report_id, request.dataset_id, selected_event)
-    return REPORTS[report_id]
+    return record
 
 
 @app.get("/v1/reports/{report_id}", response_model=ReportResponse)
