@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
+from itertools import pairwise
 from typing import Any
 
 import numpy as np
@@ -69,6 +70,11 @@ def make_rolling_splits(
         raise ValueError("min_train_weeks, horizon, step, and max_folds must be positive.")
     if len(ordered) < min_train_weeks + horizon:
         raise ValueError("Not enough weeks for the requested train window and forecast horizon.")
+    if len(ordered) > 1 and any(
+        (pd.Timestamp(right) - pd.Timestamp(left)).days != 7
+        for left, right in pairwise(ordered)
+    ):
+        raise ValueError("Global weekly calendar has missing weeks; evaluation requires a continuous calendar.")
 
     splits: list[TimeSplit] = []
     cutoff_index = min_train_weeks - 1
@@ -145,7 +151,7 @@ def _recursive_naive_predictions(test: pd.DataFrame, history: pd.DataFrame) -> p
     )
 
 
-def _training_scales(history: pd.DataFrame, seasonal_period: int) -> tuple[pd.DataFrame, pd.DataFrame, float, float]:
+def _training_scales(history: pd.DataFrame, seasonal_period: int) -> tuple[pd.DataFrame, pd.DataFrame, float]:
     """Calculate per-series MASE and interval scales using training rows only."""
     ordered = history.sort_values(GROUP_COLUMNS + ["week_end_date"]).copy()
     ordered["previous_units"] = ordered.groupby(GROUP_COLUMNS, sort=False)["units"].shift(1)
@@ -160,8 +166,6 @@ def _training_scales(history: pd.DataFrame, seasonal_period: int) -> tuple[pd.Da
         .mean()
         .rename(columns={"absolute_difference": "mase_scale"})
     )
-    global_mase_scale = float(naive_diffs.dropna().mean()) if naive_diffs.notna().any() else 0.0
-
     seasonal_source = history.copy()
     seasonal_source["source_week"] = seasonal_source["week_end_date"] - pd.Timedelta(
         weeks=seasonal_period
@@ -182,7 +186,7 @@ def _training_scales(history: pd.DataFrame, seasonal_period: int) -> tuple[pd.Da
         .quantile(0.9)
         .rename(columns={"absolute_residual": "interval_half_width"})
     )
-    return scales, interval_scales, global_mase_scale, global_interval_scale
+    return scales, interval_scales, global_interval_scale
 
 
 def forecast_split(
@@ -208,22 +212,29 @@ def forecast_split(
 
     seasonal = _lag_lookup(test, history, seasonal_period)
     naive = _recursive_naive_predictions(test, history)
-    scales, interval_scales, global_mase_scale, global_interval_scale = _training_scales(
+    scales, interval_scales, global_interval_scale = _training_scales(
         history, seasonal_period
     )
     result = test.reset_index(drop=True)
-    result["seasonal_naive_52"] = seasonal.reset_index(drop=True)
+    seasonal_column = f"seasonal_naive_{seasonal_period}"
+    result[seasonal_column] = seasonal.reset_index(drop=True)
     result["naive_1"] = naive.reset_index(drop=True)
     result = result.merge(scales, on=GROUP_COLUMNS, how="left", validate="many_to_one")
     result = result.merge(
         interval_scales, on=GROUP_COLUMNS, how="left", validate="many_to_one"
     )
-    result["mase_scale"] = result["mase_scale"].fillna(global_mase_scale)
+    result["mase_scale_status"] = np.select(
+        [result["mase_scale"].isna(), result["mase_scale"].eq(0)],
+        ["missing", "zero"],
+        default="available",
+    )
+    result["mase_scale_fallback"] = False
+    result["interval_scale_fallback"] = result["interval_half_width"].isna()
     result["interval_half_width"] = result["interval_half_width"].fillna(global_interval_scale)
-    result["seasonal_lower"] = (result["seasonal_naive_52"] - result["interval_half_width"]).clip(
+    result["seasonal_lower"] = (result[seasonal_column] - result["interval_half_width"]).clip(
         lower=0
     )
-    result["seasonal_upper"] = result["seasonal_naive_52"] + result["interval_half_width"]
+    result["seasonal_upper"] = result[seasonal_column] + result["interval_half_width"]
     result["fold"] = split.fold
     return result
 
@@ -232,19 +243,27 @@ def _metric_dict(frame: pd.DataFrame, prediction_column: str, *, interval: bool 
     """Compute transparent forecast metrics for a frame."""
     valid = frame[frame[prediction_column].notna()].copy()
     if valid.empty:
-        return {"n": 0, "wape": None, "mase": None, "bias": None, "interval_coverage": None}
+        return {
+            "n": 0,
+            "wape": None,
+            "mase": None,
+            "mase_rows": 0,
+            "mase_scale_zero_rows": 0,
+            "mase_scale_missing_rows": 0,
+            "bias": None,
+            "interval_coverage": None,
+        }
     errors = valid[prediction_column] - valid["units"]
     absolute_errors = errors.abs()
     actual_total = float(valid["units"].abs().sum())
     wape = float(absolute_errors.sum() / actual_total) if actual_total else None
     bias = float(errors.sum() / actual_total) if actual_total else None
-    series = (
-        valid.assign(absolute_error=absolute_errors)
-        .groupby(GROUP_COLUMNS)
-        .agg(mae=("absolute_error", "mean"), scale=("mase_scale", "first"))
+    valid_scale = valid["mase_scale"].notna() & valid["mase_scale"].gt(0)
+    scaled = valid.loc[valid_scale].assign(
+        scaled_absolute_error=(absolute_errors.loc[valid_scale] / valid.loc[valid_scale, "mase_scale"])
     )
-    usable_scales = series[series["scale"] > 0]
-    mase = float((usable_scales["mae"] / usable_scales["scale"]).mean()) if not usable_scales.empty else None
+    series_mase = scaled.groupby(GROUP_COLUMNS)["scaled_absolute_error"].mean()
+    mase = float(series_mase.mean()) if not series_mase.empty else None
     coverage = None
     if interval:
         covered = valid["units"].between(valid["seasonal_lower"], valid["seasonal_upper"])
@@ -253,16 +272,21 @@ def _metric_dict(frame: pd.DataFrame, prediction_column: str, *, interval: bool 
         "n": len(valid),
         "wape": wape,
         "mase": mase,
+        "mase_rows": int(valid_scale.sum()),
+        "mase_scale_zero_rows": int(valid["mase_scale"].eq(0).sum()),
+        "mase_scale_missing_rows": int(valid["mase_scale"].isna().sum()),
         "bias": bias,
         "interval_coverage": coverage,
     }
 
 
-def _segment_metrics(predictions: pd.DataFrame, segment: str) -> list[dict[str, Any]]:
+def _segment_metrics(
+    predictions: pd.DataFrame, segment: str, prediction_column: str
+) -> list[dict[str, Any]]:
     """Return seasonal-naive metrics by SKU or store for an interpretable table."""
     rows: list[dict[str, Any]] = []
     for value, group in predictions.groupby(segment, dropna=False):
-        metrics = _metric_dict(group, "seasonal_naive_52", interval=True)
+        metrics = _metric_dict(group, prediction_column, interval=True)
         rows.append({"segment": segment, "value": str(value), **metrics})
     return rows
 
@@ -270,6 +294,7 @@ def _segment_metrics(predictions: pd.DataFrame, segment: str) -> list[dict[str, 
 def _paired_eligibility_summary(
     non_promotion: pd.DataFrame,
     splits: list[TimeSplit],
+    seasonal_column: str,
 ) -> dict[str, Any]:
     """Explain how much of each test fold supports a paired model comparison."""
     fold_rows: list[dict[str, Any]] = []
@@ -280,7 +305,7 @@ def _paired_eligibility_summary(
     }
     for split in splits:
         fold = non_promotion[non_promotion["fold"].eq(split.fold)]
-        seasonal_available = fold["seasonal_naive_52"].notna()
+        seasonal_available = fold[seasonal_column].notna()
         naive_available = fold["naive_1"].notna()
         paired = seasonal_available & naive_available
         reasons = {
@@ -328,6 +353,9 @@ def evaluate_backtest(
     max_folds: int = 6,
     seasonal_period: int = 52,
     exclude_promotions: bool = True,
+    dataset_name: str = "unspecified_panel",
+    source_sha256: str | None = None,
+    source_notes: list[str] | None = None,
 ) -> dict[str, Any]:
     """Run both baselines and return JSON-safe evidence plus readable tables."""
     prepared = prepare_panel(panel)
@@ -343,12 +371,13 @@ def evaluate_backtest(
         ignore_index=True,
     )
     non_promotion = predictions[predictions["promotion_flag"].eq(0)].copy()
-    eligibility = _paired_eligibility_summary(non_promotion, splits)
+    seasonal_column = f"seasonal_naive_{seasonal_period}"
+    eligibility = _paired_eligibility_summary(non_promotion, splits, seasonal_column)
     evaluated = non_promotion[
-        non_promotion["seasonal_naive_52"].notna()
+        non_promotion[seasonal_column].notna()
         & non_promotion["naive_1"].notna()
     ].copy()
-    model_names = [("seasonal_naive_52", True), ("naive_1", False)]
+    model_names = [(seasonal_column, True), ("naive_1", False)]
     models: dict[str, Any] = {}
     table_rows: list[dict[str, Any]] = []
     for model_name, has_interval in model_names:
@@ -362,7 +391,7 @@ def evaluate_backtest(
         table_rows.append({"scope": "overall", "model": model_name, **overall})
         models[model_name] = {"folds": fold_metrics, "overall": overall}
 
-    seasonal_wape = models["seasonal_naive_52"]["overall"]["wape"]
+    seasonal_wape = models[seasonal_column]["overall"]["wape"]
     naive_wape = models["naive_1"]["overall"]["wape"]
     comparison = {
         "wape_improvement_of_seasonal_vs_naive": (
@@ -371,9 +400,15 @@ def evaluate_backtest(
         "interpretation": "positive means seasonal-naive has lower WAPE; this is forecast evidence, not causal promotion impact.",
     }
     return {
-        "dataset": "dunnhumby-breakfast-at-the-frat",
+        "dataset": dataset_name,
+        "source_sha256": source_sha256,
+        "source_notes": source_notes or [],
         "evaluation_target": "non-promotion rows only",
-        "training_history": "promotion rows excluded; MASE scale uses consecutive weekly non-promotion pairs only",
+        "training_history": (
+            "promotion rows excluded; MASE scale uses consecutive weekly non-promotion pairs only"
+            if exclude_promotions
+            else "all observed rows, including promotion rows, are allowed in training; MASE scale uses consecutive weekly pairs"
+        ),
         "eligibility": eligibility,
         "configuration": {
             "seasonal_period_weeks": seasonal_period,
@@ -383,10 +418,17 @@ def evaluate_backtest(
             "max_folds": max_folds,
             "folds_evaluated": len(splits),
             "mase_scale_pairing": "same series, non-promotion observations exactly 7 days apart",
+            "mase_aggregation": "version 2: mean row-level absolute error divided by its training-fold series scale, then equal-weight mean across series",
+            "mase_scale_fallback": "none; zero or missing scales are excluded and counted",
+            "seasonal_model_column": seasonal_column,
+            "promotion_rows_excluded_from_training": bool(exclude_promotions),
         },
         "splits": [asdict(split) | {key: value.isoformat() for key, value in asdict(split).items() if isinstance(value, pd.Timestamp)} for split in splits],
         "models": models,
         "comparison": comparison,
-        "segment_metrics": {"upc": _segment_metrics(evaluated, "upc"), "store_id": _segment_metrics(evaluated, "store_id")},
+        "segment_metrics": {
+            "upc": _segment_metrics(evaluated, "upc", seasonal_column),
+            "store_id": _segment_metrics(evaluated, "store_id", seasonal_column),
+        },
         "table_rows": table_rows,
     }

@@ -747,7 +747,6 @@ def audit_promotion_event(
         evidence_refs=evidence_refs
         or [
             "docs/data-acquisition.md",
-            "reports/phase-02/forecast-evaluation.json",
             "docs/evaluation-protocol.md",
         ],
         claim_language=(

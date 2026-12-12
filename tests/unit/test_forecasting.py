@@ -5,6 +5,7 @@ import pytest
 
 from promoguard.forecasting.evaluation import (
     TimeSplit,
+    _metric_dict,
     evaluate_backtest,
     forecast_split,
     make_rolling_splits,
@@ -45,7 +46,7 @@ def test_seasonal_prediction_uses_only_the_requested_historical_lag() -> None:
     )[0]
     result = forecast_split(panel, split, seasonal_period=4, exclude_promotions=False)
     first = result[(result["store_id"] == "1") & (result["upc"] == "10")].iloc[0]
-    assert first["seasonal_naive_52"] == 14
+    assert first["seasonal_naive_4"] == 14
     assert first["naive_1"] == 17
 
 
@@ -58,7 +59,7 @@ def test_future_value_cannot_change_an_earlier_forecast() -> None:
     changed = panel.copy()
     changed.loc[changed["week_end_date"] > split.test_end, "units"] = 999999
     rerun = forecast_split(changed, split, seasonal_period=4, exclude_promotions=False)
-    assert original["seasonal_naive_52"].equals(rerun["seasonal_naive_52"])
+    assert original["seasonal_naive_4"].equals(rerun["seasonal_naive_4"])
     assert original["naive_1"].equals(rerun["naive_1"])
 
 
@@ -132,12 +133,71 @@ def test_backtest_returns_baselines_and_segment_metrics() -> None:
         exclude_promotions=False,
     )
     assert result["configuration"]["folds_evaluated"] == 3
-    assert result["models"]["seasonal_naive_52"]["overall"]["n"] == 12
+    assert result["models"]["seasonal_naive_4"]["overall"]["n"] == 12
     assert len(result["segment_metrics"]["upc"]) == 2
-    assert result["models"]["seasonal_naive_52"]["overall"]["interval_coverage"] is not None
+    assert result["models"]["seasonal_naive_4"]["overall"]["interval_coverage"] is not None
     assert result["configuration"]["mase_scale_pairing"].endswith("exactly 7 days apart")
     assert result["eligibility"]["paired_coverage_ratio"] == 1.0
     assert len(result["eligibility"]["folds"]) == 3
+
+
+def test_fold_scaled_mase_is_order_invariant_and_row_normalized() -> None:
+    frame = pd.DataFrame(
+        {
+            "store_id": ["s", "s"],
+            "upc": ["p", "p"],
+            "units": [10.0, 20.0],
+            "prediction": [12.0, 28.0],
+            "mase_scale": [2.0, 8.0],
+        }
+    )
+    expected = _metric_dict(frame, "prediction")["mase"]
+    reordered = _metric_dict(frame.iloc[::-1].reset_index(drop=True), "prediction")["mase"]
+    assert expected == pytest.approx(1.0)
+    assert reordered == pytest.approx(1.0)
+
+
+def test_mase_missing_scale_is_counted_without_dropping_wape_row() -> None:
+    frame = pd.DataFrame(
+        {
+            "store_id": ["s", "s"],
+            "upc": ["p", "p"],
+            "units": [0.0, 10.0],
+            "prediction": [5.0, 20.0],
+            "mase_scale": [0.0, float("nan")],
+        }
+    )
+    metrics = _metric_dict(frame, "prediction")
+    assert metrics["n"] == 2
+    assert metrics["wape"] == pytest.approx(1.5)
+    assert metrics["mase"] is None
+    assert metrics["mase_scale_zero_rows"] == 1
+    assert metrics["mase_scale_missing_rows"] == 1
+
+
+def test_rolling_splits_reject_a_missing_global_week() -> None:
+    weeks = pd.date_range("2024-01-07", periods=10, freq="7D").delete(4)
+    with pytest.raises(ValueError, match="missing weeks"):
+        make_rolling_splits(weeks, min_train_weeks=4, horizon=2)
+
+
+def test_backtest_labels_custom_source_and_training_configuration() -> None:
+    result = evaluate_backtest(
+        panel_fixture(),
+        min_train_weeks=8,
+        horizon=2,
+        step=2,
+        max_folds=1,
+        seasonal_period=4,
+        exclude_promotions=False,
+        dataset_name="partner-sample.csv",
+        source_sha256="a" * 64,
+    )
+    assert result["dataset"] == "partner-sample.csv"
+    assert result["source_sha256"] == "a" * 64
+    assert result["training_history"].startswith("all observed rows")
+    assert result["models"].get("seasonal_naive_4") is not None
+    assert result["configuration"]["promotion_rows_excluded_from_training"] is False
 
 
 def test_backtest_explains_paired_coverage_exclusions_by_fold() -> None:

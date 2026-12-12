@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0.0",
+  "tested_source_commit": "8d3e465",
+  "dirty_at_run": true,
+  "run_date_local": "2026-12-12",
+  "dataset": {
+    "name": "dunnhumby Breakfast at the Frat, freshly ingested weekly panel",
+    "sha256": "358fc77714e727cdaa81a75592f2d4550bba514f233fb88eec42a582b5a2e2d4",
+    "rows": 524950,
+    "series": 3909,
+    "promotion_rows": 149386
+  },
+  "evaluation": {
+    "metric_version": "fold-specific MASE v2",
+    "seasonal_period_weeks": 52,
+    "folds": 6,
+    "non_promotion_test_rows": 58131,
+    "paired_rows": 41516,
+    "paired_coverage": 0.7141800416301113,
+    "seasonal_naive": {
+      "wape": 0.4004598187687816,
+      "mase_v2": 1.2056349547890761,
+      "mase_scored_rows": 41511,
+      "zero_scale_rows": 5
+    },
+    "naive_1": {
+      "wape": 0.3482837249959048,
+      "mase_v2": 1.097247632537295,
+      "mase_scored_rows": 41511,
+      "zero_scale_rows": 5
+    },
+    "interpretation": "On this public benchmark and these six folds, the seasonal baseline had higher WAPE than persistence. This is a forecasting comparison, not promotion impact or profit evidence."
+  },
+  "historical_report_comparison": {
+    "file": "reports/phase-02/forecast-evaluation.json",
+    "old_seasonal_mase": 1.2140988510650343,
+    "old_naive_mase": 1.1088790731216842,
+    "comparability": "not proven: the historical JSON lacks the source file SHA-256; its numbers are preserved and are not presented as a paired before/after comparison"
+  },
+  "checks": [
+    {"name": "forecast unit methodology and adversarial cases", "status": "passed", "tests": 13},
+    {"name": "forecast backtest on fresh 524950-row public panel", "status": "passed", "folds": 6},
+    {"name": "Ruff and git diff check", "status": "passed"}
+  ],
+  "limitations": [
+    "Public benchmark data only; not a company POS extract.",
+    "Forecast error metrics do not estimate causal promotion uplift or financial return.",
+    "The legacy forecast report has no source hash, so input identity with this run cannot be proven.",
+    "Five prediction rows had zero training MASE scale and were excluded from MASE only; all 41516 paired rows remained in WAPE."
+  ],
+  "evidence_links": [
+    "docs/evaluation-protocol.md",
+    "reports/phase-02/forecast-evaluation.json",
+    "reports/royesh-1405/phase-08-demo-evidence.json"
+  ]
+}

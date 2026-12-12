@@ -89,3 +89,10 @@
   returns `deprioritize_and_investigate`; blockers or an interval crossing zero return
   `needs_more_evidence`. The output never approves rollout, identifies causal effect, or estimates
   financial impact.
+# Forecast metric version 2: fold-specific MASE
+
+Forecast evaluation now labels MASE as version 2. For each scored prediction row, divide its absolute error by the same series' training-only scale computed for that row's forecast fold. Average the ratios within each series, then take an equal-weight average across series. Every scored prediction row receives equal weight within its series; if a forecast row occurs in overlapping test windows, each fold prediction is a separate scored prediction and retains that fold's scale.
+
+There is no global MASE fallback. Zero scales and unavailable scales are excluded from MASE only and reported as separate row counts. They do not remove a row from WAPE. Interval width has its own fallback and flag; it does not alter the MASE scale. Seasonal baseline columns and report model names encode the requested period (for example, `seasonal_naive_4`), while the default 52-week name remains `seasonal_naive_52`.
+
+Rolling-origin evaluation requires a continuous global weekly calendar. If an entire week is absent, evaluation stops instead of silently treating a two-week calendar gap as one forecast step. Results identify the input filename and source SHA-256 when called through the CLI. They do not inherit the dunnhumby label or promotion-exclusion claim for an arbitrary input. Historical reports under `reports/phase-02/` remain unchanged and must not be interpreted as results for a different source file.

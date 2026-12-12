@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
@@ -13,7 +14,11 @@ from promoguard.causal.criteo_uplift import evaluate_criteo_uplift, evaluate_upl
 from promoguard.data.contracts import CustomerDataContract
 from promoguard.data.dunnhumby import build_panel, load_dataset, validate_transactions
 from promoguard.data.intake import assess_partner_intake
-from promoguard.data.panel import load_weekly_panel, read_customer_intake_csv
+from promoguard.data.panel import (
+    load_weekly_panel,
+    read_customer_intake_csv,
+    resolve_weekly_panel,
+)
 from promoguard.experiments.hillstrom import (
     HillstromAnalysisConfig,
     evaluate_hillstrom_csv,
@@ -112,7 +117,14 @@ def main() -> None:
             panel = load_weekly_panel(args.input, max_rows=1_000_000)
         except (FileNotFoundError, ValueError) as error:
             parser.error(str(error))
-        result = evaluate_backtest(panel)
+        source_path = resolve_weekly_panel(args.input)
+        source_digest = hashlib.sha256(source_path.read_bytes()).hexdigest()
+        result = evaluate_backtest(
+            panel,
+            dataset_name=source_path.name,
+            source_sha256=source_digest,
+            source_notes=["Source filename and SHA-256 identify the exact input bytes."],
+        )
         args.output.mkdir(parents=True, exist_ok=True)
         compact_result = {
             key: value
@@ -190,10 +202,14 @@ def main() -> None:
             "docs/evaluation-protocol.md",
         ]
         live_forecast_report = args.output.parent / "forecast" / "forecast-evaluation.json"
+        input_sha256 = hashlib.sha256(resolve_weekly_panel(args.input).read_bytes()).hexdigest()
         if live_forecast_report.exists():
-            evidence_refs.insert(1, live_forecast_report.as_posix())
-        else:
-            evidence_refs.insert(1, "reports/phase-02/forecast-evaluation.json")
+            try:
+                forecast_payload = json.loads(live_forecast_report.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                forecast_payload = {}
+            if forecast_payload.get("source_sha256") == input_sha256:
+                evidence_refs.insert(1, live_forecast_report.as_posix())
         selection = (
             {
                 "store_id": args.store_id,
