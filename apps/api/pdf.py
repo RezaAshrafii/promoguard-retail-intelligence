@@ -145,6 +145,21 @@ def build_promotion_report_pdf(report: dict[str, Any]) -> bytes:
         ("TOPPADDING", (0, 0), (-1, -1), 8), ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
     ])))
 
+    interval_diagnostics = audit.get("baseline_interval_diagnostics") or {}
+    if interval_diagnostics:
+        fallback_note = (
+            " جفت هفته‌ای متوالی در دسترس نبود و پهنا با آخرین فروش مشاهده‌شده جایگزین شد."
+            if interval_diagnostics.get("fallback_used")
+            else ""
+        )
+        story.append(para(
+            "دامنهٔ بالا یک دامنهٔ تجربی برای غربالگری است، نه فاصلهٔ اطمینان. "
+            f"از { _number(interval_diagnostics.get('empirical_residual_pairs'), 0) } جفت هفتهٔ متوالی استفاده شد؛ "
+            f"آخرین مبنای مشاهده‌شده {interval_diagnostics.get('last_baseline_date', '—')} است و "
+            f"{_number(interval_diagnostics.get('weeks_from_last_baseline_to_event'), 0)} هفته تا شروع رویداد فاصله دارد."
+            f"{fallback_note}", body,
+        ))
+
     story.append(para("پیشنهاد برای قدم بعدی", heading))
     story.append(para(decision.get("label", "برای تصمیم، شواهد بیشتری لازم است"), ParagraphStyle(
         "PGDecision", parent=body, fontName="PromoGuardVazir-Bold", textColor=TEAL, fontSize=10,

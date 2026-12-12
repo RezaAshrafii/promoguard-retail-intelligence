@@ -83,7 +83,7 @@ class AuditWarning(BaseModel):
 
 
 class EstimateInterval(BaseModel):
-    """Point estimate and uncertainty bounds in units."""
+    """Point estimate and empirical screening range in units."""
 
     point: FiniteFloat
     lower: FiniteFloat
@@ -133,11 +133,27 @@ class SubstitutionCandidate(BaseModel):
 class CannibalizationSummary(BaseModel):
     """Transparent cross-SKU screening output with explicit observational limitations."""
 
-    status: Literal["not_assessed", "no_candidates", "candidates_detected"]
+    status: Literal["not_assessed", "no_eligible_neighbors", "no_candidates", "candidates_detected"]
     category: str | None
     eligible_neighbor_count: int
     candidates: list[SubstitutionCandidate]
     limitation: str
+
+
+class BaselineIntervalDiagnostics(BaseModel):
+    """Describe the historical support for the empirical baseline range."""
+
+    method: Literal["p90_absolute_consecutive_weekly_residual"]
+    empirical_residual_pairs: int = Field(ge=0)
+    fallback_used: bool
+    fallback_basis: Literal["last_observed_units", "none"]
+    last_baseline_date: date
+    weeks_from_last_baseline_to_event: int = Field(ge=1)
+    campaign_duration_weeks: int = Field(ge=1)
+    prior_promotion_weeks_in_history: int = Field(ge=0)
+    interpretation: Literal["empirical_screening_range_not_confidence_interval"] = (
+        "empirical_screening_range_not_confidence_interval"
+    )
 
 
 class ContributionAssumption(BaseModel):
@@ -187,6 +203,7 @@ class PromotionAuditResult(BaseModel):
     history_weeks: int
     observed_units: FiniteFloat
     baseline_units: EstimateInterval
+    baseline_interval_diagnostics: BaselineIntervalDiagnostics | None = None
     estimated_units_difference_vs_baseline: EstimateInterval
     contribution_sensitivity: ContributionSensitivity | None
     pre_window: WindowSummary
@@ -414,7 +431,7 @@ def _cannibalization_summary(
     ].copy()
     if neighbors.empty:
         return CannibalizationSummary(
-            status="no_candidates",
+            status="no_eligible_neighbors",
             category=category,
             eligible_neighbor_count=0,
             candidates=[],
@@ -465,7 +482,13 @@ def _cannibalization_summary(
     candidates.sort(key=lambda item: (-item.estimated_units_decline, item.upc))
     selected = candidates[: policy.max_cannibalization_candidates]
     return CannibalizationSummary(
-        status="candidates_detected" if selected else "no_candidates",
+        status=(
+            "candidates_detected"
+            if selected
+            else "no_candidates"
+            if eligible_neighbor_count
+            else "no_eligible_neighbors"
+        ),
         category=category,
         eligible_neighbor_count=eligible_neighbor_count,
         candidates=selected,
@@ -473,18 +496,22 @@ def _cannibalization_summary(
     )
 
 
-def _baseline_interval(history: pd.DataFrame, duration_weeks: int) -> EstimateInterval:
+def _baseline_interval(
+    history: pd.DataFrame, duration_weeks: int
+) -> tuple[EstimateInterval, int, bool]:
     ordered = history.sort_values("week_end_date").copy()
     point_per_week = float(ordered.iloc[-1]["units"])
     previous_units = ordered["units"].shift(1)
     consecutive = ordered["week_end_date"].diff().dt.days.eq(7)
     residuals = (ordered["units"] - previous_units).abs().where(consecutive).dropna()
-    half_width = float(residuals.quantile(0.9)) if not residuals.empty else point_per_week
-    return EstimateInterval(
+    fallback_used = residuals.empty
+    half_width = float(residuals.quantile(0.9)) if not fallback_used else point_per_week
+    interval = EstimateInterval(
         point=point_per_week * duration_weeks,
         lower=max(0.0, point_per_week - half_width) * duration_weeks,
         upper=(point_per_week + half_width) * duration_weeks,
     )
+    return interval, len(residuals), fallback_used
 
 
 def _recommendation(
@@ -560,7 +587,26 @@ def audit_promotion_event(
     pre = group[group["week_end_date"].isin(expected_pre_dates)]
     during = group[group["week_end_date"].isin(expected_during_dates)]
     post = group[group["week_end_date"].isin(expected_post_dates)]
-    baseline = _baseline_interval(history, duration_weeks)
+    baseline, residual_pair_count, interval_fallback_used = _baseline_interval(
+        history, duration_weeks
+    )
+    last_baseline_date = pd.Timestamp(history["week_end_date"].max())
+    weeks_from_last_baseline = int((event_start - last_baseline_date).days // 7)
+    baseline_diagnostics = BaselineIntervalDiagnostics(
+        method="p90_absolute_consecutive_weekly_residual",
+        empirical_residual_pairs=residual_pair_count,
+        fallback_used=interval_fallback_used,
+        fallback_basis="last_observed_units" if interval_fallback_used else "none",
+        last_baseline_date=last_baseline_date.date(),
+        weeks_from_last_baseline_to_event=weeks_from_last_baseline,
+        campaign_duration_weeks=duration_weeks,
+        prior_promotion_weeks_in_history=int(
+            group.loc[
+                group["week_end_date"].lt(event_start)
+                & group["promotion_flag"].eq(1), "week_end_date"
+            ].nunique()
+        ),
+    )
     observed_units = float(during["units"].sum())
     units_difference = EstimateInterval(
         point=observed_units - baseline.point,
@@ -582,6 +628,14 @@ def audit_promotion_event(
                 WarningSeverity.BLOCKING,
                 f"Only {len(history)} non-promotion history rows are available; "
                 f"policy {policy.version} requires {policy.audit_min_history_weeks}.",
+            )
+        )
+    if interval_fallback_used:
+        warnings.append(
+            _warning(
+                "BASELINE_INTERVAL_FALLBACK",
+                WarningSeverity.WARNING,
+                "No consecutive weekly non-promotion residual pairs support the empirical range; its width falls back to the last observed weekly sales. The range is not a confidence interval.",
             )
         )
     warnings.append(
@@ -726,6 +780,7 @@ def audit_promotion_event(
         history_weeks=len(history),
         observed_units=observed_units,
         baseline_units=baseline,
+        baseline_interval_diagnostics=baseline_diagnostics,
         estimated_units_difference_vs_baseline=units_difference,
         contribution_sensitivity=contribution_sensitivity,
         pre_window=_window_summary(pre, policy.pre_window_weeks),
@@ -740,7 +795,7 @@ def audit_promotion_event(
         warnings=warnings,
         assumptions=[
             "The last observed non-promotion units are a usable short-horizon baseline.",
-            "The 90th percentile of pre-event one-week residuals is a useful audit interval.",
+            "The reported empirical range is a screening aid, not a calibrated confidence interval; its historical support is reported explicitly.",
             "No unobserved distribution or assortment change invalidates the comparison.",
             "Same-category neighbor declines are descriptive candidates, not identified substitution effects.",
         ],

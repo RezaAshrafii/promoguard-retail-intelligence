@@ -122,6 +122,33 @@ def test_positive_interval_is_only_a_candidate_for_controlled_test() -> None:
     assert result.recommendation == AuditRecommendation.CANDIDATE_FOR_CONTROLLED_TEST
     assert "never a rollout or financial approval" in result.recommendation_scope
     assert result.policy.version == "1.1.0"
+    assert result.baseline_interval_diagnostics is not None
+    assert result.baseline_interval_diagnostics.empirical_residual_pairs == 11
+    assert result.baseline_interval_diagnostics.fallback_used is False
+    assert result.baseline_interval_diagnostics.weeks_from_last_baseline_to_event == 1
+    assert result.baseline_interval_diagnostics.campaign_duration_weeks == 2
+    assert result.baseline_interval_diagnostics.interpretation == (
+        "empirical_screening_range_not_confidence_interval"
+    )
+
+
+def test_sparse_history_labels_last_sales_fallback_without_claiming_calibrated_interval() -> None:
+    panel = audit_fixture().iloc[[0, 2, 4, 6, 8, 10, 12, 13, 14, 16, 18]].copy()
+    result = run_audit(panel)
+    diagnostics = result.baseline_interval_diagnostics
+    assert diagnostics is not None
+    assert diagnostics.empirical_residual_pairs == 0
+    assert diagnostics.fallback_used is True
+    assert diagnostics.fallback_basis == "last_observed_units"
+    assert diagnostics.last_baseline_date.isoformat() == "2024-03-17"
+    assert diagnostics.weeks_from_last_baseline_to_event == 2
+    assert diagnostics.prior_promotion_weeks_in_history == 0
+    warning = next(item for item in result.warnings if item.code == "BASELINE_INTERVAL_FALLBACK")
+    assert warning.severity.value == "warning"
+    assert "not a confidence interval" in warning.message
+    assert "confidence interval" not in " ".join(result.assumptions).lower() or (
+        "not a calibrated confidence interval" in " ".join(result.assumptions).lower()
+    )
 
 
 def test_negative_interval_deprioritizes_but_does_not_claim_rejection() -> None:
@@ -301,9 +328,16 @@ def test_same_category_neighbor_decline_is_a_blocking_candidate_not_a_causal_cla
 def test_concurrently_promoted_neighbor_is_excluded_from_substitution_screening() -> None:
     result = run_audit(category_neighbor_fixture(neighbor_promoted_during=True))
 
-    assert result.cannibalization.status == "no_candidates"
+    assert result.cannibalization.status == "no_eligible_neighbors"
     assert result.cannibalization.eligible_neighbor_count == 0
     assert not any(warning.code == "CANNIBALIZATION_CANDIDATE" for warning in result.warnings)
+
+
+def test_eligible_neighbor_without_threshold_decline_is_distinct_from_no_eligible_neighbor() -> None:
+    result = run_audit(category_neighbor_fixture(neighbor_during_units=9))
+    assert result.cannibalization.status == "no_candidates"
+    assert result.cannibalization.eligible_neighbor_count == 1
+    assert result.cannibalization.candidates == []
 
 
 def test_policy_v1_preserves_legacy_no_cross_sku_diagnostic_behavior() -> None:

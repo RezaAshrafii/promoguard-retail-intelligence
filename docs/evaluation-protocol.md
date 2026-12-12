@@ -65,9 +65,14 @@
   starts a new episode.
 - The audit baseline is recursive one-week persistence initialized from the last non-promotion
   observation before the event. During-event or post-event outcomes never enter the baseline.
-- The audit interval uses the 90th percentile absolute one-week residual from consecutive
-  non-promotion history before the event. It is a screening interval, not a causal confidence
-  interval.
+- The audit reports an empirical screening range whose width uses the 90th percentile absolute
+  one-week residual from consecutive non-promotion history before the event. It is not a calibrated
+  90% prediction interval or confidence interval. The report includes the number of residual pairs,
+  last baseline date, distance from that date to the event, event duration, and prior promotion weeks
+  in the available history. If there are no residual pairs, the current policy retains its legacy
+  last-observed-sales width fallback and emits `BASELINE_INTERVAL_FALLBACK`; the fallback is visible
+  and must not be described as statistically calibrated. Changing the recommendation behavior in
+  this case requires a separately versioned and approved policy.
 - Screening thresholds are emitted as typed `AuditPolicy` metadata. Policy v1.0.0 uses four-week
   pre/post windows, a post-to-pre ratio below 0.8 for a blocking forward-buy warning, and a
   recent-pre to older-history ratio outside 0.5–1.5 for severe shift. Policy v1.1.0 adds an
@@ -81,6 +86,9 @@
   screening recommendation and is not promotion profit or gross-margin impact.
 - Missing inventory emits `STOCKOUT_UNOBSERVABLE`; observed zero inventory emits a blocking
   `STOCKOUT_RISK` warning.
+- Cross-SKU status distinguishes no eligible neighbors from eligible neighbors with no candidate
+  meeting the screening threshold. The former is an unavailable comparison; the latter is a
+  negative result only for this narrow screen, not evidence that no substitution occurred.
 - The cross-SKU screen never fills an absent neighbor week with zero, never uses a concurrently
   promoted neighbor as a comparator, and ranks at most three candidates by observed unit decline.
   It does not estimate a substitution effect because assortment changes, category demand shifts,
