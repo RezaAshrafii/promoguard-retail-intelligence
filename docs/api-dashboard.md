@@ -28,10 +28,10 @@ resolved and restricted to the configured local `data/` root; paths outside it r
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/health` | Liveness: service and package health |
+| `GET` | `/health` | Liveness, package version, and explicit `local_demo_only` deployment scope |
 | `GET` | `/ready` | Readiness: liveness plus durable pilot-storage check |
 | `POST` | `/v1/datasets` | Upload and validate a bounded CSV; returns a dataset ID |
-| `POST` | `/v1/datasets/import-path` | Register an approved local file within the private local data root |
+| `POST` | `/v1/datasets/import-path` | Register a private-root file in local demo only; not a public upload path |
 | `GET` | `/v1/datasets/{dataset_id}` | Read dataset metadata by ID |
 | `GET` | `/v1/datasets/{dataset_id}/promotions` | List paged promotion events for an accepted dataset |
 | `POST` | `/v1/panels/validate` | Validate a local canonical panel path |

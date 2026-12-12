@@ -13,6 +13,7 @@ def test_health_endpoint() -> None:
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
     assert response.json()["version"] == __version__
+    assert response.json()["deployment_scope"] == "local_demo_only"
     assert version("promoguard-ai") == __version__
 
 
@@ -25,7 +26,7 @@ def test_readiness_endpoint_checks_durable_storage() -> None:
         "service": "promoguard-api",
         "version": __version__,
         "storage": "ok",
-        "deployment_scope": "controlled_environment",
+        "deployment_scope": "local_demo_only",
     }
 
 

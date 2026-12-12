@@ -438,7 +438,7 @@ def health() -> dict[str, str]:
         "status": "ok",
         "service": "promoguard-api",
         "version": __version__,
-        "deployment_scope": "controlled_environment",
+        "deployment_scope": "local_demo_only",
     }
 
 
@@ -465,7 +465,7 @@ def readiness() -> dict[str, str]:
         "service": "promoguard-api",
         "version": __version__,
         "storage": "ok",
-        "deployment_scope": "controlled_environment",
+        "deployment_scope": "local_demo_only",
     }
 
 
