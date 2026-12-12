@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from promoguard.data.grain import normalize_required_identifiers
+from promoguard.data.panel import parse_weekly_calendar_dates, weekly_calendar_diagnostics
 
 GROUP_COLUMNS = ["store_id", "upc"]
 REQUIRED_PANEL_COLUMNS = ["week_end_date", "store_id", "upc", "units", "promotion_flag"]
@@ -34,9 +35,10 @@ def prepare_panel(panel: pd.DataFrame) -> pd.DataFrame:
         raise ValueError(f"Forecast panel is missing required columns: {', '.join(missing)}")
     result = panel[REQUIRED_PANEL_COLUMNS].copy()
     result = normalize_required_identifiers(result, context="Forecast panel")
-    result["week_end_date"] = pd.to_datetime(result["week_end_date"], errors="coerce")
-    if result["week_end_date"].isna().any():
-        raise ValueError("Forecast panel contains invalid week_end_date values.")
+    parsed_dates, invalid_dates = parse_weekly_calendar_dates(result["week_end_date"])
+    result["week_end_date"] = parsed_dates
+    if invalid_dates:
+        raise ValueError("Forecast panel dates must be unambiguous ISO calendar dates at midnight.")
     result["units"] = pd.to_numeric(result["units"], errors="coerce")
     if result["units"].isna().any() or (~np.isfinite(result["units"])).any() or (result["units"] < 0).any():
         raise ValueError("Forecast panel units must be finite, present, and non-negative.")
@@ -45,6 +47,11 @@ def prepare_panel(panel: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("Forecast panel promotion_flag must contain only 0 or 1.")
     if result.duplicated(GROUP_COLUMNS + ["week_end_date"]).any():
         raise ValueError("Forecast panel contains duplicate store_id × upc × week rows.")
+    off_cadence_rows, _ = weekly_calendar_diagnostics(result, group_columns=GROUP_COLUMNS)
+    if off_cadence_rows:
+        raise ValueError(
+            f"Forecast panel weekly calendar weekday is inconsistent for {off_cadence_rows} row(s)."
+        )
     return result.sort_values(GROUP_COLUMNS + ["week_end_date"]).reset_index(drop=True)
 
 

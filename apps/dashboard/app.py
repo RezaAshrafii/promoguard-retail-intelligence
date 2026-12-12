@@ -329,6 +329,8 @@ def _show_quality_report(report: dict[str, Any]) -> None:
         "ستون‌های ضروریِ غایب": ", ".join(report["missing_required_columns"]) or "—",
         "نام ستون تکراری": ", ".join(report["duplicate_column_names"]) or "—",
         "تاریخ نامعتبر": report["date_parse_errors"],
+        "ردیف خارج از روز هفتگی": report["off_cadence_rows"],
+        "هفتهٔ ثبت‌نشده (صفر فرض نشده)": report["missing_week_count"],
         "شناسه فروشگاه خالی": report["missing_store_id_rows"],
         "شناسه کالا خالی": report["missing_upc_rows"],
         "فروش منفی": report["negative_units_rows"],

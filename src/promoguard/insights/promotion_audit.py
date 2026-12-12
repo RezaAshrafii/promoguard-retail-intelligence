@@ -11,7 +11,12 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from promoguard.data.grain import normalize_required_identifiers
-from promoguard.data.panel import normalize_panel_columns, parse_inventory_values
+from promoguard.data.panel import (
+    normalize_panel_columns,
+    parse_inventory_values,
+    parse_weekly_calendar_dates,
+    weekly_calendar_diagnostics,
+)
 
 GROUP_COLUMNS = ["store_id", "upc"]
 REQUIRED_COLUMNS = ["week_end_date", "store_id", "upc", "units", "promotion_flag"]
@@ -205,9 +210,10 @@ def prepare_audit_panel(panel: pd.DataFrame) -> pd.DataFrame:
             raise ValueError("inventory_on_hand must contain non-negative finite numbers or missing values.")
         result["inventory_on_hand"] = inventory
     result = normalize_required_identifiers(result, context="Audit panel")
-    result["week_end_date"] = pd.to_datetime(result["week_end_date"], errors="coerce")
-    if result["week_end_date"].isna().any():
-        raise ValueError("Audit panel contains invalid week_end_date values.")
+    parsed_dates, invalid_dates = parse_weekly_calendar_dates(result["week_end_date"])
+    result["week_end_date"] = parsed_dates
+    if invalid_dates:
+        raise ValueError("Audit panel dates must be unambiguous ISO calendar dates at midnight.")
     result["units"] = pd.to_numeric(result["units"], errors="coerce")
     if result["units"].isna().any() or (~np.isfinite(result["units"])).any() or (result["units"] < 0).any():
         raise ValueError("Audit panel units must be finite, present, and non-negative.")
@@ -216,6 +222,11 @@ def prepare_audit_panel(panel: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("Audit panel promotion_flag must contain only 0 or 1.")
     if result.duplicated(GROUP_COLUMNS + ["week_end_date"]).any():
         raise ValueError("Audit panel contains duplicate store_id × upc × week rows.")
+    off_cadence_rows, _ = weekly_calendar_diagnostics(result, group_columns=GROUP_COLUMNS)
+    if off_cadence_rows:
+        raise ValueError(
+            f"Audit panel weekly calendar weekday is inconsistent for {off_cadence_rows} row(s)."
+        )
     return result.sort_values(GROUP_COLUMNS + ["week_end_date"]).reset_index(drop=True)
 
 
@@ -518,13 +529,15 @@ def audit_promotion_event(
         raise ValueError("The selected episode has no non-promotion history for a baseline.")
 
     pre_start = event_start - pd.Timedelta(weeks=policy.pre_window_weeks)
+    expected_pre_dates = pd.date_range(
+        start=pre_start, periods=policy.pre_window_weeks, freq="7D"
+    )
+    expected_during_dates = pd.date_range(
+        start=event_start, periods=duration_weeks, freq="7D"
+    )
     expected_post_dates = _expected_weekly_dates(event_end, policy.post_window_weeks)
-    pre = group[
-        (group["week_end_date"] >= pre_start) & (group["week_end_date"] < event_start)
-    ]
-    during = group[
-        (group["week_end_date"] >= event_start) & (group["week_end_date"] <= event_end)
-    ]
+    pre = group[group["week_end_date"].isin(expected_pre_dates)]
+    during = group[group["week_end_date"].isin(expected_during_dates)]
     post = group[group["week_end_date"].isin(expected_post_dates)]
     baseline = _baseline_interval(history, duration_weeks)
     observed_units = float(during["units"].sum())

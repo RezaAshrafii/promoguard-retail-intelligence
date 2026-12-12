@@ -93,6 +93,30 @@ def test_row_safety_limit_is_enforced() -> None:
     assert report["valid"] is False
 
 
+@pytest.mark.parametrize("value", ["01/02/2024", "2024-01-07T12:30:00", "2024-01-07T00:00:00Z"])
+def test_weekly_panel_rejects_ambiguous_timed_or_timezone_dates(value: str) -> None:
+    report = validate_canonical_panel(canonical_panel().assign(week_end_date=[value, "2024-01-14"]))
+    assert report["valid"] is False
+    assert report["date_parse_errors"] == 1
+
+
+def test_weekly_panel_reports_missing_calendar_weeks_without_filling_zero() -> None:
+    frame = canonical_panel()
+    frame.loc[1, "week_end_date"] = "2024-01-28"
+    report = validate_canonical_panel(frame)
+    assert report["valid"] is True
+    assert report["missing_week_count"] == 2
+    assert any("not filled with zero" in warning for warning in report["warnings"])
+
+
+def test_weekly_panel_blocks_a_series_that_changes_weekday() -> None:
+    frame = canonical_panel()
+    frame.loc[1, "week_end_date"] = "2024-01-15"
+    report = validate_canonical_panel(frame)
+    assert report["valid"] is False
+    assert report["off_cadence_rows"] == 1
+
+
 def test_loader_resolves_processed_directory(tmp_path) -> None:
     canonical_panel().to_csv(tmp_path / "weekly_panel.csv", index=False)
     loaded = load_weekly_panel(tmp_path)

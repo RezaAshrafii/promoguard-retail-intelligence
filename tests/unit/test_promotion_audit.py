@@ -152,11 +152,32 @@ def test_post_window_does_not_count_off_cadence_rows_as_weeks() -> None:
     panel = audit_fixture()
     panel.loc[14, "week_end_date"] += pd.Timedelta(days=1)
 
-    result = run_audit(panel)
+    with pytest.raises(ValueError, match="weekday"):
+        run_audit(panel)
 
-    assert result.post_window.observed_weeks == 3
-    assert any(warning.code == "INCOMPLETE_POST_WINDOW" for warning in result.warnings)
-    assert result.recommendation == AuditRecommendation.NEEDS_MORE_EVIDENCE
+
+def test_off_cadence_row_during_campaign_is_rejected_before_double_counting() -> None:
+    history_dates = pd.date_range(end="2023-12-25", periods=8, freq="7D")
+    campaign_dates = pd.to_datetime(["2024-01-01", "2024-01-08"])
+    post_dates = pd.date_range(start="2024-01-15", periods=4, freq="7D")
+    panel = pd.DataFrame(
+        {
+            "week_end_date": list(history_dates) + list(campaign_dates) + list(post_dates),
+            "store_id": "1",
+            "upc": "10",
+            "units": [10] * 8 + [10, 20] + [10] * 4,
+            "promotion_flag": [0] * 8 + [1, 1] + [0] * 4,
+        }
+    )
+    panel.loc[len(panel)] = ["2024-01-04", "1", "10", 99, 0]
+    with pytest.raises(ValueError, match="weekday"):
+        audit_promotion_event(
+            panel,
+            store_id="1",
+            upc="10",
+            start_date="2024-01-01",
+            policy=AuditPolicy(audit_min_history_weeks=8),
+        )
 
 
 def test_representative_event_selection_requires_complete_post_periods() -> None:

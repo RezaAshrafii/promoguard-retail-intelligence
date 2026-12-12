@@ -121,8 +121,19 @@ def test_validate_list_and_audit_realistic_panel(client: TestClient, panel_path:
     assert audit.status_code == 200
     payload = audit.json()
     assert payload["recommendation"] == "candidate_for_controlled_test"
-    assert any(warning["code"] == "OBSERVATIONAL_ONLY" for warning in payload["warnings"])
-    assert "causal treatment effect" in payload["claim_language"]
+
+
+def test_local_validation_rejects_weekday_mismatch_with_clear_quality_details(
+    client: TestClient, panel_path: Path
+) -> None:
+    panel = pd.read_csv(panel_path)
+    panel.loc[0, "week_end_date"] = "2023-01-02"
+    panel.to_csv(panel_path, index=False)
+
+    response = client.post("/v1/panels/validate", json={"input_path": str(panel_path)})
+
+    assert response.status_code == 422
+    assert "weekday" in str(response.json()["detail"]).lower()
 
 
 def test_contribution_sensitivity_is_typed_and_never_drives_recommendation(

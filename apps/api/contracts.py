@@ -55,6 +55,8 @@ class PanelQualityResponse(BaseModel):
     oversized_row_count: bool
     empty: bool
     date_parse_errors: int | None
+    off_cadence_rows: int | None
+    missing_week_count: int | None
     missing_store_id_rows: int | None
     missing_upc_rows: int | None
     duplicate_grain_rows: int | None

@@ -9,6 +9,7 @@
 - The public source has no product cost or inventory fields; promotion-profit and stockout claims
   are unavailable.
 - Missing price values are preserved and reported; they are not silently imputed in phase 1.
+- Weekly panel dates must follow one calendar weekday within each store-product series. Ambiguous, timed, timezone-aware, or off-weekday rows are rejected; missing whole weeks are reported and never converted to zero sales.
 - The phase-3 interval is based on historical persistence residuals; it is not a causal confidence
   interval and is not yet calibrated for business decision costs.
 - The public phase-3 audit has no unit cost or inventory observations. An optional contribution

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import csv
 import io
+import re
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +48,62 @@ def normalize_panel_columns(frame: pd.DataFrame) -> pd.DataFrame:
     result = frame.copy()
     result.columns = names
     return result
+
+
+_ISO_CALENDAR_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[ T]00:00:00(?:\.0+)?)?$")
+
+
+def parse_weekly_calendar_dates(values: pd.Series) -> tuple[pd.Series, int]:
+    """Parse day-level dates and reject ambiguous, timezone-aware, or timed values."""
+    parsed: list[pd.Timestamp | pd.NaT] = []
+    invalid_count = 0
+    for value in values:
+        if pd.isna(value):
+            parsed.append(pd.NaT)
+            invalid_count += 1
+            continue
+        if isinstance(value, str):
+            text = value.strip()
+            if not _ISO_CALENDAR_DATE.fullmatch(text):
+                parsed.append(pd.NaT)
+                invalid_count += 1
+                continue
+            value = text
+        elif not isinstance(value, (date, datetime, pd.Timestamp, np.datetime64)):
+            parsed.append(pd.NaT)
+            invalid_count += 1
+            continue
+        try:
+            timestamp = pd.Timestamp(value)
+        except (TypeError, ValueError, OverflowError):
+            parsed.append(pd.NaT)
+            invalid_count += 1
+            continue
+        if timestamp.tz is not None or timestamp != timestamp.normalize():
+            parsed.append(pd.NaT)
+            invalid_count += 1
+            continue
+        parsed.append(timestamp.normalize())
+    return pd.Series(parsed, index=values.index, dtype="datetime64[ns]"), invalid_count
+
+
+def weekly_calendar_diagnostics(
+    frame: pd.DataFrame, *, group_columns: list[str]
+) -> tuple[int, int]:
+    """Count weekday violations and absent whole weeks without imputing sales."""
+    off_cadence_rows = 0
+    missing_week_count = 0
+    for _, group in frame.groupby(group_columns, sort=False):
+        dates = pd.DatetimeIndex(group["week_end_date"].dropna().drop_duplicates().sort_values())
+        if len(dates) < 2:
+            continue
+        invalid_dates = set(dates[dates.dayofweek != dates[0].dayofweek])
+        day_steps = dates.to_series().diff().dt.days.dropna().astype(int)
+        irregular = day_steps.mod(7).ne(0)
+        invalid_dates.update(dates[1:][irregular.to_numpy()])
+        off_cadence_rows += len(invalid_dates)
+        missing_week_count += int(((day_steps // 7) - 1).where(~irregular & day_steps.gt(7), 0).sum())
+    return off_cadence_rows, missing_week_count
 
 
 def parse_inventory_values(values: pd.Series) -> tuple[pd.Series, int, int]:
@@ -173,6 +231,8 @@ def validate_canonical_panel(frame: pd.DataFrame, *, max_rows: int = 1_000_000) 
         "oversized_row_count": len(frame) > max_rows,
         "empty": frame.empty,
         "date_parse_errors": None,
+        "off_cadence_rows": None,
+        "missing_week_count": None,
         "missing_store_id_rows": None,
         "missing_upc_rows": None,
         "duplicate_grain_rows": None,
@@ -196,8 +256,7 @@ def validate_canonical_panel(frame: pd.DataFrame, *, max_rows: int = 1_000_000) 
     identifier_counts = missing_identifier_counts(working, ["store_id", "upc"])
     working["store_id"] = normalize_identifier_values(working["store_id"])
     working["upc"] = normalize_identifier_values(working["upc"])
-    raw_dates = working["week_end_date"]
-    parsed_dates = pd.to_datetime(raw_dates, errors="coerce", format="mixed")
+    parsed_dates, invalid_dates = parse_weekly_calendar_dates(working["week_end_date"])
     units = pd.to_numeric(working["units"], errors="coerce")
     promotions = pd.to_numeric(working["promotion_flag"], errors="coerce")
     working["week_end_date"] = parsed_dates
@@ -210,9 +269,14 @@ def validate_canonical_panel(frame: pd.DataFrame, *, max_rows: int = 1_000_000) 
         _, invalid_inventory, missing_inventory = parse_inventory_values(working["inventory_on_hand"])
         if missing_inventory:
             report["warnings"].append("Inventory is missing for some rows; stockout status may be unobservable.")
+    off_cadence_rows, missing_week_count = weekly_calendar_diagnostics(
+        working.dropna(subset=["week_end_date"]), group_columns=["store_id", "upc"]
+    )
     report.update(
         {
-            "date_parse_errors": int(parsed_dates.isna().sum()),
+            "date_parse_errors": invalid_dates,
+            "off_cadence_rows": off_cadence_rows,
+            "missing_week_count": missing_week_count,
             "missing_store_id_rows": identifier_counts["store_id"],
             "missing_upc_rows": identifier_counts["upc"],
             "duplicate_grain_rows": int(working.duplicated(CANONICAL_GRAIN).sum()),
@@ -230,6 +294,14 @@ def validate_canonical_panel(frame: pd.DataFrame, *, max_rows: int = 1_000_000) 
     )
     if report["oversized_row_count"]:
         report["warnings"].append("Row count exceeds the application safety limit.")
+    if missing_week_count:
+        report["warnings"].append(
+            "Missing weekly observations are reported and not filled with zero."
+        )
+    if off_cadence_rows:
+        report["warnings"].append(
+            "Weekly calendar weekday changes within a store-product series; analysis is blocked."
+        )
     fatal_values = [
         report["empty"],
         report["oversized_row_count"],
@@ -242,6 +314,7 @@ def validate_canonical_panel(frame: pd.DataFrame, *, max_rows: int = 1_000_000) 
         report["non_finite_units_rows"],
         report["invalid_promotion_rows"],
         report["invalid_inventory_rows"],
+        report["off_cadence_rows"],
     ]
     report["valid"] = not any(fatal_values)
     return report

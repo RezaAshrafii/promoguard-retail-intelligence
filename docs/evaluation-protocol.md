@@ -40,6 +40,8 @@
 
 ## Forecasting baseline protocol
 
+- Weekly dates are calendar dates in ISO `YYYY-MM-DD` form; naive midnight timestamps are accepted for backward compatibility. Ambiguous locale dates, non-midnight times, and timezone-aware values are rejected rather than silently shifted.
+- Each store-product series must keep one weekday. A gap is measured in whole seven-day periods and is reported as missing weekly observations; missing sales are never filled with zero. A row on another weekday blocks product analysis.
 - The source calendar is weekly, so the seasonal-naive lag is 52 weeks; no daily frequency is
   fabricated.
 - Splits are expanding windows with a 104-week minimum history, four-week horizon, and eight-week
@@ -58,6 +60,7 @@
 
 ## Promotion-audit protocol
 
+- Before/during/after windows are formed from exact seven-day date sets anchored to the event's calendar date. Off-cadence rows cannot be added as extra campaign sales; mixed-weekday series are rejected before audit.
 - Consecutive promoted weeks for one store and UPC form one episode. A gap longer than seven days
   starts a new episode.
 - The audit baseline is recursive one-week persistence initialized from the last non-promotion
