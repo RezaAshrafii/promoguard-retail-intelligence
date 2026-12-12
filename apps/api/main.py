@@ -17,6 +17,7 @@ import pandas as pd
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 from apps.api.contracts import (
     AuditRequest,
@@ -398,7 +399,9 @@ def _load_valid_panel(input_path: str) -> pd.DataFrame:
             detail="Local input must remain under a configured data root or upload dataset root.",
         )
     try:
-        panel = load_weekly_panel(resolved_input, max_bytes=MAX_UPLOAD_BYTES)
+        panel = load_weekly_panel(
+            resolved_input, max_bytes=MAX_UPLOAD_BYTES, max_rows=MAX_PANEL_ROWS
+        )
     except FileNotFoundError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
     except ValueError as error:
@@ -415,19 +418,11 @@ async def _read_csv_upload(upload: UploadFile) -> pd.DataFrame:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Upload must be a CSV file.",
         )
-    buffer = BytesIO()
-    while chunk := await upload.read(1024 * 1024):
-        buffer.write(chunk)
-        if buffer.tell() > MAX_UPLOAD_BYTES:
-            raise HTTPException(
-                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                detail=f"Upload exceeds the {MAX_UPLOAD_BYTES}-byte limit.",
-            )
-    if buffer.tell() == 0:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded CSV is empty.")
-    buffer.seek(0)
+    content = await _read_upload_bytes(upload)
     try:
-        return read_panel_csv(buffer)
+        return await run_in_threadpool(
+            read_panel_csv, BytesIO(content), max_rows=MAX_PANEL_ROWS
+        )
     except (ValueError, UnicodeDecodeError) as error:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -453,7 +448,7 @@ async def _read_upload_bytes(upload: UploadFile) -> bytes:
 
 def _quality_for_bytes(content: bytes) -> tuple[pd.DataFrame, dict[str, object]]:
     try:
-        panel = read_panel_csv(BytesIO(content))
+        panel = read_panel_csv(BytesIO(content), max_rows=MAX_PANEL_ROWS)
     except (ValueError, UnicodeDecodeError) as error:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="ساختار CSV قابل خواندن نیست.") from error
     intake = assess_partner_intake(panel)
@@ -472,11 +467,11 @@ def _quality_for_bytes(content: bytes) -> tuple[pd.DataFrame, dict[str, object]]
 async def create_dataset(file: Annotated[UploadFile, File(description="فایل CSV فروش هفتگی")]) -> dict[str, object]:
     """Store a validated upload behind a stable dataset identifier."""
     content = await _read_upload_bytes(file)
-    _panel, quality = _quality_for_bytes(content)
+    _panel, quality = await run_in_threadpool(_quality_for_bytes, content)
     dataset_id = hashlib.sha256(content).hexdigest()[:24]
     UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
     dataset_path = UPLOAD_ROOT / f"{dataset_id}.csv"
-    _write_snapshot(dataset_path, content)
+    await run_in_threadpool(_write_snapshot, dataset_path, content)
     record = {
         "dataset_id": dataset_id,
         "filename": file.filename or "dataset.csv",
@@ -499,6 +494,8 @@ def import_dataset_path(request: DatasetImportRequest) -> dict[str, object]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="مسیر داده در محیط کنترل‌شده مجاز نیست.")
     if not resolved_path.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="فایل داده پیدا نشد.")
+    if resolved_path.stat().st_size > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail="حجم فایل از حد مجاز بیشتر است.")
     content = resolved_path.read_bytes()
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail="حجم فایل از حد مجاز بیشتر است.")
@@ -665,13 +662,15 @@ def _dashboard_summary_for_path(
     input_path: str,
     selected_event: dict[str, object] | None = None,
     dataset_name: str | None = None,
+    *,
+    panel: pd.DataFrame | None = None,
 ) -> dict[str, object]:
     """Return one stable, manager-facing payload for the web dashboard.
 
     The API deliberately keeps the observational boundary visible: this endpoint
     does not turn a promotion comparison into a causal or profit claim.
     """
-    panel = _load_valid_panel(input_path)
+    panel = panel if panel is not None else _load_valid_panel(input_path)
     quality = validate_canonical_panel(panel, max_rows=MAX_PANEL_ROWS)
     try:
         selection = selected_event or select_representative_event(panel)
@@ -852,9 +851,12 @@ def _run_report(
         if hashlib.sha256(source.read_bytes()).hexdigest() != dataset["sha256"]:
             raise ValueError("فایل ذخیره‌شده تغییر کرده است؛ نسخهٔ مجاز را دوباره بارگذاری کنید.")
         selection_mode = "manual" if selected_event is not None else "automatic_representative"
-        resolved_request = selected_event or select_representative_event(
-            _load_valid_panel(str(source))
-        )
+        panel: pd.DataFrame | None = None
+        if selected_event is None:
+            panel = _load_valid_panel(str(source))
+            resolved_request = select_representative_event(panel)
+        else:
+            resolved_request = selected_event
         requested_event = _normalized_event(resolved_request)
         cache_key = _report_cache_key(
             str(dataset["sha256"]), requested_event, selection_mode=selection_mode
@@ -905,8 +907,13 @@ def _run_report(
             except (OSError, ValueError, TypeError):
                 result = None
         if result is None:
+            if panel is None:
+                panel = _load_valid_panel(str(source))
             result = _dashboard_summary_for_path(
-                str(dataset["path"]), resolved_request, str(dataset["filename"])
+                str(dataset["path"]),
+                resolved_request,
+                str(dataset["filename"]),
+                panel=panel,
             )
             validated = validate_retail_report_result(
                 result,

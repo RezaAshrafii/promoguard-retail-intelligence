@@ -118,6 +118,23 @@ def test_result_snapshot_failure_never_marks_report_ready(monkeypatch):
     assert client.get(f"/v1/reports/{created['report_id']}/pdf").status_code == 409
 
 
+def test_uncached_report_loads_and_validates_panel_once(monkeypatch):
+    client = TestClient(app)
+    dataset = upload_fixture(client).json()
+    original_load = api_module._load_valid_panel
+    load_count = 0
+
+    def counted_load(path: str):
+        nonlocal load_count
+        load_count += 1
+        return original_load(path)
+
+    monkeypatch.setattr(api_module, "_load_valid_panel", counted_load)
+    created = client.post("/v1/reports", json={"dataset_id": dataset["dataset_id"]}).json()
+    assert client.get(f"/v1/reports/{created['report_id']}").json()["status"] == "ready"
+    assert load_count == 1
+
+
 def test_unexpected_worker_error_is_persisted_without_internal_details(monkeypatch):
     def broken_analysis(*args):
         raise RuntimeError("private internal debug message")

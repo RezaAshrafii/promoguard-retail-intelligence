@@ -143,7 +143,12 @@ def _read_csv_header(source: Any) -> list[str]:
         source.seek(0)
 
 
-def _read_csv_with_identifiers(source: Any, *, aliases: dict[str, str] | None = None) -> pd.DataFrame:
+def _read_csv_with_identifiers(
+    source: Any,
+    *,
+    aliases: dict[str, str] | None = None,
+    max_rows: int | None = None,
+) -> pd.DataFrame:
     raw_headers = _read_csv_header(source)
     if raw_headers:
         raw_headers[0] = raw_headers[0].removeprefix("\ufeff")
@@ -173,17 +178,20 @@ def _read_csv_with_identifiers(source: Any, *, aliases: dict[str, str] | None = 
         encoding="utf-8-sig",
         keep_default_na=False,
         na_values=non_identifier_na,
+        nrows=None if max_rows is None else max_rows + 1,
     )
 
 
-def read_panel_csv(source: Any) -> pd.DataFrame:
+def read_panel_csv(source: Any, *, max_rows: int | None = None) -> pd.DataFrame:
     """Read the canonical panel, preserving IDs and rejecting ambiguous headers."""
-    return normalize_panel_columns(_read_csv_with_identifiers(source))
+    return normalize_panel_columns(_read_csv_with_identifiers(source, max_rows=max_rows))
 
 
-def read_customer_intake_csv(source: Any) -> pd.DataFrame:
+def read_customer_intake_csv(source: Any, *, max_rows: int | None = None) -> pd.DataFrame:
     """Read partner intake CSV while validating alias collisions and preserving IDs."""
-    return _read_csv_with_identifiers(source, aliases=CUSTOMER_HEADER_ALIASES)
+    return _read_csv_with_identifiers(
+        source, aliases=CUSTOMER_HEADER_ALIASES, max_rows=max_rows
+    )
 
 
 def resolve_weekly_panel(input_path: str | Path) -> Path:
@@ -197,15 +205,20 @@ def resolve_weekly_panel(input_path: str | Path) -> Path:
     return candidate
 
 
-def load_weekly_panel(input_path: str | Path, *, max_bytes: int | None = None) -> pd.DataFrame:
-    """Load a canonical panel with an optional byte-size safety limit."""
+def load_weekly_panel(
+    input_path: str | Path,
+    *,
+    max_bytes: int | None = None,
+    max_rows: int | None = None,
+) -> pd.DataFrame:
+    """Load a canonical panel with optional byte and bounded-row safety limits."""
     panel_path = resolve_weekly_panel(input_path)
     if max_bytes is not None and panel_path.stat().st_size > max_bytes:
         raise ValueError(
             f"Weekly panel is {panel_path.stat().st_size} bytes; limit is {max_bytes} bytes."
         )
     try:
-        return read_panel_csv(panel_path)
+        return read_panel_csv(panel_path, max_rows=max_rows)
     except pd.errors.EmptyDataError as error:
         raise ValueError("Weekly panel CSV is empty.") from error
     except (pd.errors.ParserError, UnicodeDecodeError) as error:

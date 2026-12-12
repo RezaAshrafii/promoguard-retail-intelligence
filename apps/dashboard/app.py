@@ -37,6 +37,7 @@ from promoguard.data.partner import (
     PartnerPrepared,
     prepare_partner_export,
     sha256_bytes,
+    sha256_file,
 )
 from promoguard.insights.decision_support import build_manager_decision_support
 from promoguard.insights.promotion_audit import (
@@ -283,14 +284,15 @@ def _step(number: int, title: str) -> None:
 if st is not None:
 
     @st.cache_data(show_spinner="در حال بارگذاری پنل واقعی فروش...", max_entries=8)
-    def _load_local_panel(path: str, modified_ns: int, size_bytes: int) -> pd.DataFrame:
-        del modified_ns, size_bytes  # cache identity includes a cheap file-version fingerprint
-        return load_weekly_panel(path, max_bytes=MAX_UPLOAD_BYTES)
+    def _load_local_panel(path: str, source_sha256: str) -> pd.DataFrame:
+        del source_sha256  # cache identity is tied to the exact file content
+        return load_weekly_panel(
+            path, max_bytes=MAX_UPLOAD_BYTES, max_rows=MAX_PANEL_ROWS
+        )
 
     def _load_local_panel_versioned(path: str) -> pd.DataFrame:
         source = Path(path)
-        stat = source.stat()
-        return _load_local_panel(str(source), stat.st_mtime_ns, stat.st_size)
+        return _load_local_panel(str(source), sha256_file(str(source)))
 
     @st.cache_data(show_spinner="در حال شناسایی دوره‌های پروموشن...", max_entries=8)
     def _episodes(panel: pd.DataFrame) -> pd.DataFrame:
@@ -313,7 +315,7 @@ def _load_uploaded_panel(name: str, content: bytes) -> pd.DataFrame:
     if len(content) > MAX_UPLOAD_BYTES:
         raise ValueError(f"حجم فایل از سقف {MAX_UPLOAD_BYTES:,} بایت بیشتر است.")
     try:
-        return read_panel_csv(BytesIO(content))
+        return read_panel_csv(BytesIO(content), max_rows=MAX_PANEL_ROWS)
     except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError) as error:
         raise ValueError("CSV خالی، خراب یا دارای encoding پشتیبانی‌نشده است.") from error
 

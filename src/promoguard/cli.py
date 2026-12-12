@@ -86,7 +86,7 @@ def main() -> None:
         if args.input.suffix.lower() != ".csv":
             parser.error("customer-intake currently accepts a CSV export")
         try:
-            partner_frame = read_customer_intake_csv(args.input)
+            partner_frame = read_customer_intake_csv(args.input, max_rows=1_000_000)
         except (ValueError, pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError) as error:
             parser.error(f"customer CSV is malformed: {error}")
         contract = None
@@ -109,7 +109,7 @@ def main() -> None:
         if args.input is None or args.output is None:
             parser.error("forecast-evaluate requires --input and --output")
         try:
-            panel = load_weekly_panel(args.input)
+            panel = load_weekly_panel(args.input, max_rows=1_000_000)
         except (FileNotFoundError, ValueError) as error:
             parser.error(str(error))
         result = evaluate_backtest(panel)
@@ -154,7 +154,7 @@ def main() -> None:
         if args.input is None or args.output is None:
             parser.error("promotion-audit requires --input and --output")
         try:
-            panel = load_weekly_panel(args.input)
+            panel = load_weekly_panel(args.input, max_rows=1_000_000)
         except (FileNotFoundError, ValueError) as error:
             parser.error(str(error))
         supplied_keys = [args.store_id, args.upc, args.start_date]

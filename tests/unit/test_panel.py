@@ -136,6 +136,26 @@ def test_loader_rejects_a_local_file_above_its_byte_limit(tmp_path) -> None:
         load_weekly_panel(path, max_bytes=1)
 
 
+def test_panel_reader_stops_after_limit_plus_one_row(tmp_path) -> None:
+    frame = pd.DataFrame(
+        {
+            "week_end_date": pd.date_range("2024-01-07", periods=5, freq="7D"),
+            "store_id": ["1"] * 5,
+            "upc": ["001"] * 5,
+            "units": [1] * 5,
+            "promotion_flag": [0] * 5,
+        }
+    )
+    path = tmp_path / "bounded.csv"
+    frame.to_csv(path, index=False)
+
+    loaded = load_weekly_panel(path, max_rows=3)
+    quality = validate_canonical_panel(loaded, max_rows=3)
+    assert len(loaded) == 4
+    assert quality["valid"] is False
+    assert quality["oversized_row_count"] is True
+
+
 def test_csv_reader_preserves_identifiers_and_na_sentinel_as_literal_text(tmp_path) -> None:
     path = tmp_path / "panel.csv"
     path.write_text(
