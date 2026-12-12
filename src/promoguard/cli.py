@@ -60,6 +60,11 @@ def main() -> None:
         help="JSON file containing the versioned customer-data contract",
     )
     parser.add_argument("--chunksize", type=int, default=250_000)
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit with status 2 after writing the intake report when processing is blocked",
+    )
     parser.add_argument("--primary-outcome", choices=["spend", "conversion", "visit"], default="spend")
     parser.add_argument("--minimum-effect-per-person", type=float)
     args = parser.parse_args()
@@ -98,6 +103,8 @@ def main() -> None:
             json.dumps(report, indent=2, default=str), encoding="utf-8"
         )
         print(json.dumps(report, indent=2, default=str))
+        if args.strict and not report["processing_allowed"]:
+            raise SystemExit(2)
     elif args.command == "forecast-evaluate":
         if args.input is None or args.output is None:
             parser.error("forecast-evaluate requires --input and --output")

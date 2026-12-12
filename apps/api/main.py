@@ -450,9 +450,16 @@ def _quality_for_bytes(content: bytes) -> tuple[pd.DataFrame, dict[str, object]]
         panel = read_panel_csv(BytesIO(content))
     except (ValueError, UnicodeDecodeError) as error:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="ساختار CSV قابل خواندن نیست.") from error
-    if assess_partner_intake(panel)["privacy_columns"]:
+    intake = assess_partner_intake(panel)
+    if intake["privacy_columns"]:
         raise HTTPException(status_code=422, detail="ستون‌های اطلاعات شخصی را پیش از بارگذاری حذف کنید؛ این تحلیل فقط به فروش تجمیعی نیاز دارد.")
-    return panel, validate_canonical_panel(panel, max_rows=MAX_PANEL_ROWS)
+    quality = validate_canonical_panel(panel, max_rows=MAX_PANEL_ROWS)
+    if not quality["valid"]:
+        raise HTTPException(
+            status_code=422,
+            detail="فایل از کنترل کیفیت ورودی عبور نکرد؛ آن را اصلاح و دوباره بارگذاری کنید.",
+        )
+    return panel, quality
 
 
 @app.post("/v1/datasets", response_model=DatasetResponse)
@@ -606,6 +613,11 @@ async def validate_panel_upload(
     file: Annotated[UploadFile, File(description="Canonical weekly panel CSV")],
 ) -> dict[str, object]:
     panel = await _read_csv_upload(file)
+    if assess_partner_intake(panel)["privacy_columns"]:
+        raise HTTPException(
+            status_code=422,
+            detail="ستون‌های اطلاعات شخصی را پیش از بارگذاری حذف کنید؛ این تحلیل فقط به فروش تجمیعی نیاز دارد.",
+        )
     return validate_canonical_panel(panel, max_rows=MAX_PANEL_ROWS)
 
 

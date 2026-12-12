@@ -460,10 +460,20 @@ def test_upload_bad_inventory_is_rejected_and_does_not_queue_analysis(
     monkeypatch.setattr(api_module, "UPLOAD_ROOT", tmp_path / "uploads")
     frame = realistic_panel().assign(inventory_on_hand="invalid")
     response = client.post("/v1/datasets", files={"file": ("test.csv", frame.to_csv(index=False).encode(), "text/csv")})
-    dataset = response.json()
-    assert dataset["status"] == "rejected"
-    assert dataset["quality"]["invalid_inventory_rows"] == len(frame)
-    assert client.post("/v1/reports", json={"dataset_id": dataset["dataset_id"]}).status_code == 422
+    assert response.status_code == 422
+    assert not (tmp_path / "uploads").exists()
+
+
+def test_upload_with_persian_personal_data_is_rejected_by_validation_route(
+    client: TestClient,
+) -> None:
+    frame = realistic_panel().assign(**{"شماره تماس": "09120000000"})
+    response = client.post(
+        "/v1/panels/validate-upload",
+        files={"file": ("sales.csv", frame.to_csv(index=False).encode("utf-8"), "text/csv")},
+    )
+    assert response.status_code == 422
+    assert "اطلاعات شخصی" in response.json()["detail"]
 
 
 def test_hillstrom_report_rejects_financial_inputs_for_non_revenue_outcome(

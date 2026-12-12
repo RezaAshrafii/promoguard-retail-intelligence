@@ -54,3 +54,12 @@ promoguard ingest `
 promoguard validate --input data/processed/breakfast-at-the-frat
 ```
 
+# Intake privacy and readiness semantics
+
+`customer-intake` is a non-row-level readiness review. Its `assessment_completed` field means the checks ran; `structurally_valid` means schema and values passed structural checks; `processing_allowed` is the only affirmative gate for downstream partner analysis. The compatibility field `valid` is false for both invalid data and privacy-blocked data. A privacy-blocked export is never eligible for processing even if its columns and values are otherwise structurally valid.
+
+Potential personal fields are detected in English and common Persian headers. This is a safety screen, not a privacy classifier or legal determination. Unknown partner columns require review and block `prepare_partner_export`. Remove personal data at source before resubmitting; the product does not anonymize person-level data.
+
+Dataset registration rejects invalid or privacy-blocked files before permanent snapshot/database registration. The separate validate-only upload endpoint also blocks potential personal fields. The CLI can keep an audit JSON for review; `customer-intake --strict` exits with status 2 when processing is not allowed, so automated pipelines can fail closed.
+
+If `promotion_flag` is present, every row must have a valid 0/1 value. Missing flags are not treated as zero. A completely absent promotion signal can still produce a limited non-promotion report, but does not authorize promotion-effect analysis.

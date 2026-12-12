@@ -101,6 +101,17 @@ def test_intake_and_privacy_blocks_cannot_be_bypassed_by_contract() -> None:
         assert PartnerBlockCode.INTAKE_NOT_READY in report.reasons
 
 
+def test_partner_gate_blocks_unknown_and_persian_personal_columns() -> None:
+    for source in (
+        export().assign(unreviewed_field=["a", "b"]),
+        export().assign(**{"شماره تماس": ["1", "2"]}),
+    ):
+        prepared, report = prepare_partner_export(source, contract(), source_sha256="a" * 64)
+        assert prepared is None
+        assert report.status == "blocked"
+        assert PartnerBlockCode.INTAKE_NOT_READY in report.reasons
+
+
 def test_contract_rejects_missing_or_unapproved_permission() -> None:
     with pytest.raises(ValidationError):
         contract(permission_reference="  ")

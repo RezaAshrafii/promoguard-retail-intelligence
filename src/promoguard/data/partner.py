@@ -87,6 +87,8 @@ def prepare_partner_export(
     reasons: list[PartnerBlockCode] = []
     if intake["status"] != "ready_for_observational_audit":
         reasons.append(PartnerBlockCode.INTAKE_NOT_READY)
+    if intake["unexpected_columns"]:
+        reasons.append(PartnerBlockCode.INTAKE_NOT_READY)
     if contract.zero_units_meaning != "observed_zero":
         reasons.append(PartnerBlockCode.ZERO_UNITS_MEANING_UNKNOWN)
     if contract.grain == "weekly_store_sku" and not weekly_source:

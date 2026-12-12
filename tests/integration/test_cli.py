@@ -109,6 +109,37 @@ def test_customer_intake_accepts_versioned_explicit_contract(
     assert payload["status"] == "ready_for_observational_audit"
 
 
+def test_customer_intake_strict_mode_writes_report_and_exits_nonzero_when_blocked(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    source = tmp_path / "personal-export.csv"
+    pd.DataFrame(
+        {
+            "date": ["2025-01-01"],
+            "store_id": ["s1"],
+            "sku_id": ["p1"],
+            "units": [10],
+            "شماره تماس": ["09120000000"],
+        }
+    ).to_csv(source, index=False)
+    output = tmp_path / "strict-report"
+
+    with pytest.raises(SystemExit) as error:
+        run_cli(
+            monkeypatch,
+            "customer-intake",
+            "--strict",
+            "--input",
+            str(source),
+            "--output",
+            str(output),
+        )
+
+    assert error.value.code == 2
+    report = json.loads((output / "customer-intake-quality-report.json").read_text("utf-8"))
+    assert report["processing_allowed"] is False
+
+
 def test_customer_intake_csv_keeps_distinct_leading_zero_identifiers(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:

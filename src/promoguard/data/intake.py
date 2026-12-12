@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from typing import Any
 
 import numpy as np
@@ -19,15 +20,11 @@ ALIASES = CUSTOMER_HEADER_ALIASES
 OPTIONAL_COLUMNS = {
     *CUSTOMER_OPTIONAL_COLUMNS,
 }
-PII_TOKENS = (
-    "customer_name",
-    "full_name",
-    "email",
-    "phone",
-    "mobile",
-    "national_id",
-    "nationalcode",
-    "postal_code",
+_PII_HEADER_MARKERS = (
+    "customername", "fullname", "email", "phone", "mobile", "nationalid",
+    "nationalcode", "postalcode", "ناممشتری", "نامکامل", "نامخانوادگی",
+    "پستالکترونیکی", "ایمیل", "شمارهتماس", "شمارهتلفن", "تلفن", "موبایل",
+    "همراه", "کدملی", "شناسهملی", "کدپستی", "آدرس", "نشانی", "شمارهکارت",
 )
 NUMERIC_COLUMNS = {
     "units",
@@ -42,6 +39,17 @@ ECONOMICS_INTAKE_COLUMNS = ("unit_cost", "contribution_margin")
 MISSING_ECONOMICS_MESSAGE = (
     "تحلیل فروش انجام شد؛ تحلیل سود به‌دلیل نبود اطلاعات هزینه قابل انجام نیست."
 )
+
+
+def _privacy_header_key(value: object) -> str:
+    normalized = unicodedata.normalize("NFKC", str(value)).casefold()
+    normalized = normalized.translate(str.maketrans({"ي": "ی", "ك": "ک", "ة": "ه"}))
+    return "".join(character for character in normalized if character.isalnum())
+
+
+def _is_potential_personal_column(value: object) -> bool:
+    key = _privacy_header_key(value)
+    return any(marker in key for marker in _PII_HEADER_MARKERS)
 
 
 def _normalise_columns(frame: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
@@ -116,11 +124,7 @@ def assess_partner_intake(
         )
     if effective_contract.zero_units_meaning == "not_declared" and contract_mode != "explicit":
         contract_warnings.append("zero_units_meaning_not_declared")
-    privacy_columns = sorted(
-        column
-        for column in columns
-        if any(token in column for token in PII_TOKENS)
-    )
+    privacy_columns = sorted(column for column in columns if _is_potential_personal_column(column))
     report: dict[str, Any] = {
         "dataset": "partner-data-intake",
         "contract_version": effective_contract.contract_version,
@@ -158,6 +162,10 @@ def assess_partner_intake(
         "economics_readiness_message": "",
         "has_inventory_signal": False,
         "warnings": [],
+        "assessment_completed": True,
+        "structurally_valid": False,
+        "processing_allowed": False,
+        "block_reasons": [],
     }
     if duplicate_columns:
         report["warnings"].append("Duplicate normalized column names require manual mapping review.")
@@ -166,14 +174,21 @@ def assess_partner_intake(
     if missing_required or duplicate_columns:
         report["status"] = "blocked_data_quality"
         report["valid"] = False
+        report["block_reasons"] = [
+            *(f"missing_required_column:{column}" for column in missing_required),
+            *(f"duplicate_column:{column}" for column in duplicate_columns),
+        ]
         return report
     if privacy_columns:
         report["status"] = "blocked_privacy_review"
-        report["valid"] = not contract_failures
+        report["valid"] = False
+        report["structurally_valid"] = not contract_failures
+        report["block_reasons"] = ["personal_data_column_requires_removal_or_review"]
         return report
     if contract_failures:
         report["status"] = "blocked_data_quality"
         report["valid"] = False
+        report["block_reasons"] = list(contract_failures)
         return report
 
     parsed_dates = pd.to_datetime(working["date"], errors="coerce", format="mixed")
@@ -203,6 +218,8 @@ def assess_partner_intake(
         report["invalid_binary_rows"]["promotion_flag"] = int(
             (working["promotion_flag"].notna() & ~flag.isin([0, 1])).sum()
         )
+        if flag.notna().any() and flag.isna().any():
+            report["invalid_binary_rows"]["promotion_flag_missing"] = int(flag.isna().sum())
         working["promotion_flag"] = flag
     if "stockout_flag" in columns:
         flag = pd.to_numeric(working["stockout_flag"], errors="coerce")
@@ -254,8 +271,10 @@ def assess_partner_intake(
         *report["invalid_binary_rows"].values(),
     ]
     report["valid"] = not any(fatal_values) and not duplicate_columns
+    report["structurally_valid"] = report["valid"]
     if not report["valid"]:
         report["status"] = "blocked_data_quality"
+        report["block_reasons"] = ["one_or_more_data_quality_checks_failed"]
     elif privacy_columns:
         report["status"] = "blocked_privacy_review"
     elif report["has_promotion_signal"]:
@@ -273,4 +292,8 @@ def assess_partner_intake(
         report["warnings"].append(
             "Cost and margin columns alone do not satisfy the Phase 8 scenario-evidence contract."
         )
+    report["processing_allowed"] = report["status"] in {
+        "ready_for_observational_audit",
+        "limited_observational_report",
+    }
     return report

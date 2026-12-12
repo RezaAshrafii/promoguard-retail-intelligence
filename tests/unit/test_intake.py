@@ -94,9 +94,28 @@ def test_partner_intake_blocks_personal_data_for_review() -> None:
     frame = valid_partner_frame().assign(customer_phone=["0912", "0913"])
     report = assess_partner_intake(frame)
 
-    assert report["valid"] is True
+    assert report["valid"] is False
+    assert report["structurally_valid"] is True
+    assert report["processing_allowed"] is False
     assert report["status"] == "blocked_privacy_review"
     assert "customer_phone" in report["privacy_columns"]
+
+
+@pytest.mark.parametrize("column", ["نام مشتری", "شماره تماس", "کد ملی", "پست الکترونیکی"])
+def test_persian_personal_headers_are_blocked(column: str) -> None:
+    report = assess_partner_intake(valid_partner_frame().assign(**{column: ["x", "y"]}))
+    assert report["status"] == "blocked_privacy_review"
+    assert report["processing_allowed"] is False
+    assert report["privacy_columns"]
+
+
+def test_partially_missing_promotion_flag_is_blocked() -> None:
+    report = assess_partner_intake(
+        valid_partner_frame().assign(promotion_flag=[1, None])
+    )
+    assert report["status"] == "blocked_data_quality"
+    assert report["invalid_binary_rows"]["promotion_flag_missing"] == 1
+    assert report["processing_allowed"] is False
 
 
 def test_partner_intake_blocks_missing_required_columns() -> None:
