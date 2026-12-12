@@ -104,7 +104,7 @@ def _lag_lookup(
 ) -> pd.Series:
     """Look up historical units at an exact weekly lag without using future rows."""
     left = current[GROUP_COLUMNS + ["week_end_date"]].copy()
-    left["source_week"] = left["week_end_date"] - pd.Timedelta(weeks=lag_weeks)
+    left["source_week"] = left["week_end_date"] - pd.Timedelta(days=7 * int(lag_weeks))
     right = history[GROUP_COLUMNS + ["week_end_date", "units"]].rename(
         columns={"week_end_date": "source_week", "units": "source_units"}
     )
@@ -134,7 +134,7 @@ def _recursive_naive_predictions(test: pd.DataFrame, history: pd.DataFrame) -> p
     for row in ordered_test.itertuples(index=False):
         store_id, upc, week_end_date = row
         group = (store_id, upc)
-        source_week = week_end_date - pd.Timedelta(weeks=1)
+        source_week = week_end_date - pd.Timedelta(days=7)
         key = (*group, source_week)
         prediction = history_lookup.get(key)
         if prediction is None:
@@ -168,7 +168,7 @@ def _training_scales(history: pd.DataFrame, seasonal_period: int) -> tuple[pd.Da
     )
     seasonal_source = history.copy()
     seasonal_source["source_week"] = seasonal_source["week_end_date"] - pd.Timedelta(
-        weeks=seasonal_period
+        days=7 * int(seasonal_period)
     )
     lagged = seasonal_source.merge(
         history[GROUP_COLUMNS + ["week_end_date", "units"]].rename(

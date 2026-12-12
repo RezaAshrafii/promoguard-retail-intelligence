@@ -820,8 +820,8 @@ def _dashboard_summary_for_path(
     trend = prepared[
         (prepared["store_id"].astype(str) == str(selection["store_id"]))
         & (prepared["upc"].astype(str) == str(selection["upc"]))
-        & (prepared["week_end_date"] >= event_start - pd.Timedelta(weeks=8))
-        & (prepared["week_end_date"] <= event_end + pd.Timedelta(weeks=8))
+        & (prepared["week_end_date"] >= event_start - pd.Timedelta(days=56))
+        & (prepared["week_end_date"] <= event_end + pd.Timedelta(days=56))
     ].sort_values("week_end_date")
     trend_records = [
         {

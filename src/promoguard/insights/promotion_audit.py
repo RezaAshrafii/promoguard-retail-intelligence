@@ -341,7 +341,7 @@ def _expected_weekly_dates(after_date: pd.Timestamp, weeks: int) -> pd.DatetimeI
     """Return exact weekly observations after an event boundary, anchored to its weekday."""
 
     return pd.date_range(
-        start=after_date + pd.Timedelta(weeks=1),
+        start=after_date + pd.Timedelta(days=7),
         periods=weeks,
         freq="7D",
     )
@@ -403,7 +403,7 @@ def _cannibalization_summary(
             limitation="The focal SKU has no usable category value for same-category neighbor screening.",
         )
     category = categories.mode().iat[0]
-    pre_start = event_start - pd.Timedelta(weeks=policy.pre_window_weeks)
+    pre_start = event_start - pd.Timedelta(days=7 * int(policy.pre_window_weeks))
     pre_dates = set(pd.date_range(pre_start, periods=policy.pre_window_weeks, freq="7D"))
     during_dates = set(pd.date_range(event_start, end=event_end, freq="7D"))
     focal_pre = panel[
