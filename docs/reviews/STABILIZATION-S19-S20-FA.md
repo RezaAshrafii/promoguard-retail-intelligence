@@ -27,7 +27,7 @@
 
 ## کنترل‌های پذیرش و محدودیت نتیجه
 
-- مجموعهٔ کامل Python روی ویندوز پس از افزودن مرز دسترسی پایلوت: `401 passed, 2 skipped`؛ دو تست skipped مربوط به ساخت symlink واقعی و نیازمند قابلیت symlink سیستم‌عامل هستند. اجرای CI روی commit قبلی کد `8ddcb51e6df0a50f8898a839b17493dd73ff4b13` در run `49039709101` با نتیجهٔ موفق ثبت شد و jobهای Python، سازگاری Python 3.12، نصب wheel، lint/security، فرانت‌اند و Playwright همگی موفق شدند. پس از اصلاح origin دقیق E2E به CORS، آزمون هدفمند API و تطبیق مستندات نیز `45 passed` ثبت شده بود؛ تست‌های جدید مرز پایلوت در `tests/unit/test_pilot_access.py` اجرا شدند. یک هشدار Starlette/AnyIO در TestClient ویندوز باقی است.
+- مجموعهٔ کامل Python روی ویندوز پس از افزودن مرز دسترسی پایلوت: `401 passed, 2 skipped`؛ دو تست skipped مربوط به ساخت symlink واقعی و نیازمند قابلیت symlink سیستم‌عامل هستند. اجرای CI روی commit `b52c6102a181ecc09c1d7b94da57e47a37912452` در run `49054296475` با نتیجهٔ موفق ثبت شد و jobهای Python، سازگاری Python 3.12، نصب wheel، lint/security، فرانت‌اند و Playwright همگی موفق شدند. پس از اصلاح origin دقیق E2E به CORS، آزمون هدفمند API و تطبیق مستندات نیز `45 passed` ثبت شده بود؛ تست‌های جدید مرز پایلوت در `tests/unit/test_pilot_access.py` اجرا شدند. یک هشدار Starlette/AnyIO در TestClient ویندوز باقی است و CI نیز annotation آینده‌نگر دربارهٔ اجرای action با Node.js 20 دارد؛ هیچ‌کدام failure نیستند.
 - lint پایتون و compileall و `git diff --check`: موفق.
 - فرانت‌اند: lint، ۱۵ آزمون Node، typecheck و build تولیدی: موفق.
 - Playwright: هر ۱۷ آزمون E2E موفق؛ شامل مسیر واقعی بدون mock. build آزمون از `.next-e2e` استفاده می‌کند تا build اصلی و سرویس محلیِ در حال اجرا دست‌کاری نشوند. تصویر رندرشده نیز بررسی شد و حروف فارسی خوانا و پیوسته‌اند.
