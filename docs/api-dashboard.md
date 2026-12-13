@@ -23,9 +23,18 @@ uvicorn apps.api.main:app --reload --host 127.0.0.1
 
 OpenAPI UI: `http://127.0.0.1:8000/docs`
 
-This is a local demonstration API, not a public Internet service. The API rejects non-loopback
-network peers, including for health checks and local-path routes. Filesystem-path requests are
-also resolved and restricted to the configured local `data/` root; paths outside it return `403`.
+This is a local demonstration API, not a public Internet service. The default scope is
+`local_demo_only` and the API rejects non-loopback network peers, including for health checks and
+local-path routes. Filesystem-path requests are also resolved and restricted to the configured
+local `data/` root; paths outside it return `403`.
+
+For a controlled single-organization pilot, the opt-in scope
+`PROMOGUARD_DEPLOYMENT_SCOPE=single_tenant_pilot` requires a Bearer service credential on every
+`/v1` request. Set `PROMOGUARD_PILOT_API_KEY`, `PROMOGUARD_PILOT_ORGANIZATION_ID`, and
+`PROMOGUARD_PILOT_PRINCIPAL_ID` through a secret-managed environment, never in source or a URL.
+The upload and dataset-ID routes are available in this scope; caller-supplied filesystem paths
+remain disabled. This is a single-tenant pilot boundary, not multi-user OIDC authentication or a
+public production deployment.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -150,8 +159,8 @@ unable to accept a pilot request.
 metadata store and runs a harmless `SELECT 1`. A successful response contains
 `status=ready` and `storage=ok`; a storage failure returns `503` with a safe
 operator-facing message and does not expose the local runtime path or exception
-details. This is an operational signal, not authentication, tenant isolation,
-or a guarantee that an uploaded dataset is analytically valid.
+details. In `single_tenant_pilot`, incomplete credential configuration also returns `503`.
+This is an operational signal, not a guarantee that an uploaded dataset is analytically valid.
 
 ## Report validation and cache
 

@@ -1,11 +1,33 @@
 # طراحی لازم برای خروج از local_demo_only
 
-این سند تصمیم معماری را جایگزین نمی‌کند. هدف آن این است که پیش از نوشتن login، tenant و worker چندگانه، قرارداد قابل بررسی آماده باشد. تا زمان تأیید صاحب پروژه و مالک داده، API در وضعیت `local_demo_only` می‌ماند.
+این سند تصمیم معماری را جایگزین نمی‌کند. هدف آن این است که پیش از نوشتن login، tenant و worker چندگانه، قرارداد قابل بررسی آماده باشد. حالت پیش‌فرض API همچنان `local_demo_only` است.
+
+## بستهٔ فعلی پایلوت تک‌سازمانی
+
+در شاخهٔ فعلی یک مرز دسترسی **opt-in** برای پایلوت تک‌سازمانی اضافه شده است. این بسته فقط برای یک سازمان و یک service credential است و ادعای حساب کاربری چندنفره، OIDC یا انتشار عمومی ندارد.
+
+- با `PROMOGUARD_DEPLOYMENT_SCOPE=single_tenant_pilot` فعال می‌شود.
+- سه مقدار `PROMOGUARD_PILOT_API_KEY`، `PROMOGUARD_PILOT_ORGANIZATION_ID` و `PROMOGUARD_PILOT_PRINCIPAL_ID` باید از محیط امن تأمین شوند؛ secret داخل کد یا URL قرار نمی‌گیرد.
+- تمام مسیرهای `/v1` به Bearer credential نیاز دارند و مقایسهٔ secret با زمان ثابت انجام می‌شود.
+- dataset و report هنگام ایجاد با `organization_id` و `created_by` ثبت می‌شوند و خواندن، تاریخچه، retry و PDF با همان سازمان محدود می‌شوند.
+- مسیرهای دریافت فایل از filesystem مانند `import-path`، `panels/validate`، `promotions`، `audits` و `dashboard/summary` در این حالت عمداً بسته‌اند؛ ورودی پایلوت باید upload یا dataset ID باشد.
+- حالت فعلی هنوز تک‌سازمانی و تک‌فرایندی است؛ secret manager، حساب کاربری، نقش‌های مستقل، صف چندکارگره، TLS/reverse-proxy، rate limit و حذف/نگهداشت خودکار در این بسته پیاده نشده‌اند.
+
+نمونهٔ حداقلی برای اجرای محلی پایلوت:
+
+```powershell
+$env:PROMOGUARD_DEPLOYMENT_SCOPE = "single_tenant_pilot"
+$env:PROMOGUARD_PILOT_API_KEY = "یک-راز-تصادفی-حداقل-۳۲-کاراکتری"
+$env:PROMOGUARD_PILOT_ORGANIZATION_ID = "pilot-company"
+$env:PROMOGUARD_PILOT_PRINCIPAL_ID = "pilot-admin"
+```
+
+این نمونه برای مستندسازی قرارداد است؛ secret واقعی نباید در shell history، repository یا گزارش دمو ذخیره شود.
 
 ## وضعیت فعلی و چیزهایی که نباید به‌عنوان امنیت حساب شوند
 
-- API فقط روی loopback پاسخ می‌دهد و یک runtime را با `RuntimeOwnershipLock` به یک فرایند محدود می‌کند.
-- dataset، report، cache و PDF مالک کاربر یا سازمان ندارند.
+- در حالت پیش‌فرض API فقط روی loopback پاسخ می‌دهد و یک runtime را با `RuntimeOwnershipLock` به یک فرایند محدود می‌کند. حالت opt-in پایلوت می‌تواند با تنظیم صریح شبکه از loopback خارج شود، اما بدون TLS/reverse-proxy و ممیزی forwarding نباید منتشر شود.
+- در حالت پیش‌فرض dataset، report، cache و PDF مالک کاربر یا سازمان ندارند. در پایلوت تک‌سازمانی dataset و report با سازمان ثبت و در مسیرهای خواندن محدود می‌شوند؛ cache، PDF و backup هنوز مالکیت و حذف مستقل ندارند.
 - مسیر import محلی برای دموی کنترل‌شده وجود دارد و باید در سرویس عمومی حذف شود.
 - CORS، نام فایل، hash یا یک شناسهٔ قابل حدس مجوز دسترسی نیستند.
 - backup و restore محلی وجود دارد، اما رمزگذاری، نگهداشت، RPO/RTO و مسئول عملیات هنوز تصویب نشده‌اند.

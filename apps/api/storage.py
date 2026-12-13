@@ -108,6 +108,13 @@ class PilotStore:
             ).fetchone()
         return json.loads(row[0]) if row else None
 
+    def get_scoped(self, kind: str, key: str, organization_id: str) -> dict[str, Any] | None:
+        """Return an object only when its explicit organization owner matches."""
+        record = self.get(kind, key)
+        if record is None or record.get("organization_id") != organization_id:
+            return None
+        return record
+
     def list(self, kind: str, limit: int = 100) -> list[dict[str, Any]]:
         with self.connection() as connection:
             rows = connection.execute(
@@ -115,6 +122,25 @@ class PilotStore:
                 (kind, limit),
             ).fetchall()
         return [json.loads(row[0]) for row in rows]
+
+    def list_scoped(
+        self, kind: str, organization_id: str, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        """List only objects owned by one organization, applying limit after filtering."""
+        bounded_limit = max(1, min(int(limit), 1000))
+        with self.connection() as connection:
+            rows = connection.execute(
+                "SELECT payload FROM records WHERE kind=? ORDER BY created_at DESC, updated_at DESC",
+                (kind,),
+            ).fetchall()
+        visible: list[dict[str, Any]] = []
+        for (payload,) in rows:
+            record = json.loads(payload)
+            if record.get("organization_id") == organization_id:
+                visible.append(record)
+                if len(visible) >= bounded_limit:
+                    break
+        return visible
 
     def claim_report(self, key: str) -> dict[str, Any] | None:
         """Only one worker may move a queued report to running."""

@@ -15,12 +15,22 @@ from typing import Annotated
 from uuid import uuid4
 
 import pandas as pd
-from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, UploadFile, status
+from fastapi import (
+    BackgroundTasks,
+    FastAPI,
+    File,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from apps.api.access import AccessContext, DeploymentConfig, bearer_token, is_public_path
 from apps.api.contracts import (
     AuditRequest,
     DatasetImportRequest,
@@ -87,13 +97,14 @@ _RUNTIME_LOCK: RuntimeOwnershipLock | None = None
 
 
 class LocalDemoOnlyMiddleware:
-    """Reject network peers outside loopback while this API is a local demo."""
+    """Enforce the local-demo boundary or an explicitly enabled pilot credential."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
+            config = DeploymentConfig.from_environment()
             client = scope.get("client")
             host = client[0] if client else ""
             try:
@@ -104,7 +115,10 @@ class LocalDemoOnlyMiddleware:
             except ValueError:
                 # Starlette's in-process test client uses this non-network peer name.
                 is_local = host == "testclient"
-            if not is_local:
+            network_access_enabled = (
+                config.scope == "single_tenant_pilot" and config.allow_non_loopback
+            )
+            if not is_local and not network_access_enabled:
                 response = JSONResponse(
                     status_code=404,
                     content={"detail": "PromoGuard API is available only on this device."},
@@ -112,6 +126,29 @@ class LocalDemoOnlyMiddleware:
                 )
                 await response(scope, receive, send)
                 return
+            if config.validation_error() is not None and not is_public_path(
+                str(scope.get("path", "")), str(scope.get("method", "GET"))
+            ):
+                response = JSONResponse(
+                    status_code=503,
+                    content={"detail": "PromoGuard deployment configuration is incomplete."},
+                    headers={"Cache-Control": "no-store"},
+                )
+                await response(scope, receive, send)
+                return
+            if (
+                not is_public_path(str(scope.get("path", "")), str(scope.get("method", "GET")))
+                and config.scope == "single_tenant_pilot"
+                and not config.matches_bearer(bearer_token(scope.get("headers", [])))
+            ):
+                response = JSONResponse(
+                    status_code=401,
+                    content={"detail": "Authentication is required for this pilot."},
+                    headers={"Cache-Control": "no-store", "WWW-Authenticate": "Bearer"},
+                )
+                await response(scope, receive, send)
+                return
+            scope["promoguard.access"] = config.context()
         await self.app(scope, receive, send)
 
 
@@ -350,11 +387,41 @@ def _store() -> PilotStore:
     return PilotStore(RUNTIME_ROOT)
 
 
-def _dataset_record(dataset_id: str) -> dict[str, object] | None:
+def _request_access(request: Request) -> AccessContext:
+    """Read the context attached by the deployment boundary middleware."""
+    context = request.scope.get("promoguard.access")
+    if isinstance(context, AccessContext):
+        return context
+    # Direct function calls are used by local tests and background tooling.
+    return DeploymentConfig.from_environment().context()
+
+
+def _require_local_path_mode(access: AccessContext) -> None:
+    """Keep caller-supplied filesystem paths out of the single-tenant pilot."""
+    if access.deployment_scope != "local_demo_only":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="این مسیر فقط برای دموی محلی در دسترس است.",
+        )
+
+
+def _dataset_record(
+    dataset_id: str, access: AccessContext | None = None
+) -> dict[str, object] | None:
+    if access is None:
+        access = DeploymentConfig.from_environment().context()
+    if access.deployment_scope == "single_tenant_pilot":
+        return _store().get_scoped("dataset", dataset_id, str(access.organization_id))
     return _store().get("dataset", dataset_id)
 
 
-def _report_record(report_id: str) -> dict[str, object] | None:
+def _report_record(
+    report_id: str, access: AccessContext | None = None
+) -> dict[str, object] | None:
+    if access is None:
+        access = DeploymentConfig.from_environment().context()
+    if access.deployment_scope == "single_tenant_pilot":
+        return _store().get_scoped("report", report_id, str(access.organization_id))
     return _store().get("report", report_id)
 
 
@@ -466,11 +533,12 @@ app.add_middleware(LocalDemoOnlyMiddleware)
 
 @app.get("/health")
 def health() -> dict[str, str]:
+    deployment_scope = DeploymentConfig.from_environment().scope
     return {
         "status": "ok",
         "service": "promoguard-api",
         "version": __version__,
-        "deployment_scope": "local_demo_only",
+        "deployment_scope": deployment_scope,
     }
 
 
@@ -483,6 +551,12 @@ def readiness() -> dict[str, str]:
     verifies that the durable metadata store can be opened and queried without
     exposing the runtime path or any customer data.
     """
+    config = DeploymentConfig.from_environment()
+    if config.validation_error() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="پیکربندی استقرار پایلوت کامل نیست؛ تنظیمات دسترسی را بررسی کنید.",
+        )
     try:
         with _store().connection() as connection:
             connection.execute("SELECT 1").fetchone()
@@ -497,7 +571,7 @@ def readiness() -> dict[str, str]:
         "service": "promoguard-api",
         "version": __version__,
         "storage": "ok",
-        "deployment_scope": "local_demo_only",
+        "deployment_scope": config.scope,
     }
 
 
@@ -584,8 +658,12 @@ def _quality_for_bytes(content: bytes) -> tuple[pd.DataFrame, dict[str, object]]
 
 
 @app.post("/v1/datasets", response_model=DatasetResponse)
-async def create_dataset(file: Annotated[UploadFile, File(description="فایل CSV فروش هفتگی")]) -> dict[str, object]:
+async def create_dataset(
+    request: Request,
+    file: Annotated[UploadFile, File(description="فایل CSV فروش هفتگی")],
+) -> dict[str, object]:
     """Store a validated upload behind a stable dataset identifier."""
+    access = _request_access(request)
     content = await _read_upload_bytes(file)
     _panel, quality = await run_in_threadpool(_quality_for_bytes, content)
     dataset_id = hashlib.sha256(content).hexdigest()[:24]
@@ -600,14 +678,18 @@ async def create_dataset(file: Annotated[UploadFile, File(description="فایل 
         "path": str(dataset_path),
         "quality": quality,
         "status": "ready" if quality["valid"] else "rejected",
+        "organization_id": access.organization_id,
+        "created_by": access.principal_id,
     }
     _store().put("dataset", dataset_id, record)
     return {key: value for key, value in record.items() if key != "path"}
 
 
 @app.post("/v1/datasets/import-path", response_model=DatasetResponse)
-def import_dataset_path(request: DatasetImportRequest) -> dict[str, object]:
+def import_dataset_path(request: DatasetImportRequest, http_request: Request) -> dict[str, object]:
     """Register an approved local dataset through the product contract."""
+    access = _request_access(http_request)
+    _require_local_path_mode(access)
     resolved_path = Path(request.input_path).resolve()
     allowed_roots = (LOCAL_DATA_ROOT.resolve(), UPLOAD_ROOT.resolve())
     if not any(resolved_path == root or root in resolved_path.parents for root in allowed_roots):
@@ -641,14 +723,16 @@ def import_dataset_path(request: DatasetImportRequest) -> dict[str, object]:
         "status": "ready" if quality["valid"] else "rejected",
         "provenance": provenance,
         "provenance_sha256": provenance_sha256,
+        "organization_id": access.organization_id,
+        "created_by": access.principal_id,
     }
     _store().put("dataset", dataset_id, record)
     return {key: value for key, value in record.items() if key != "path"}
 
 
 @app.get("/v1/datasets/{dataset_id}", response_model=DatasetResponse)
-def get_dataset(dataset_id: str) -> dict[str, object]:
-    record = _dataset_record(dataset_id)
+def get_dataset(dataset_id: str, request: Request) -> dict[str, object]:
+    record = _dataset_record(dataset_id, _request_access(request))
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="dataset پیدا نشد.")
     return {key: value for key, value in record.items() if key != "path"}
@@ -716,13 +800,14 @@ def _promotion_listing(
 @app.get("/v1/datasets/{dataset_id}/promotions", response_model=PromotionListResponse)
 def list_dataset_promotions(
     dataset_id: str,
+    request: Request,
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     store_id: str | None = None,
     upc: str | None = None,
 ) -> dict[str, object]:
     """List selectable promotion events for an uploaded, quality-approved dataset."""
-    record = _dataset_record(dataset_id)
+    record = _dataset_record(dataset_id, _request_access(request))
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="dataset پیدا نشد.")
     if record["status"] != "ready":
@@ -734,7 +819,10 @@ def list_dataset_promotions(
 
 
 @app.post("/v1/panels/validate", response_model=PanelQualityResponse)
-def validate_panel_path(request: DatasetPathRequest) -> dict[str, object]:
+def validate_panel_path(
+    request: DatasetPathRequest, http_request: Request
+) -> dict[str, object]:
+    _require_local_path_mode(_request_access(http_request))
     panel = _load_valid_panel(request.input_path)
     return validate_canonical_panel(panel, max_rows=MAX_PANEL_ROWS)
 
@@ -753,7 +841,10 @@ async def validate_panel_upload(
 
 
 @app.post("/v1/promotions", response_model=PromotionListResponse)
-def list_promotions(request: PromotionListRequest) -> dict[str, object]:
+def list_promotions(
+    request: PromotionListRequest, http_request: Request
+) -> dict[str, object]:
+    _require_local_path_mode(_request_access(http_request))
     panel = _load_valid_panel(request.input_path)
     return _promotion_listing(
         panel,
@@ -765,7 +856,8 @@ def list_promotions(request: PromotionListRequest) -> dict[str, object]:
 
 
 @app.post("/v1/audits", response_model=PromotionAuditResult)
-def create_audit(request: AuditRequest) -> PromotionAuditResult:
+def create_audit(request: AuditRequest, http_request: Request) -> PromotionAuditResult:
+    _require_local_path_mode(_request_access(http_request))
     panel = _load_valid_panel(request.input_path)
     try:
         if request.store_id is None:
@@ -912,7 +1004,10 @@ def _retail_result_hash(result: dict[str, object]) -> str:
 
 
 @app.post("/v1/dashboard/summary")
-def dashboard_summary(request: DatasetPathRequest) -> dict[str, object]:
+def dashboard_summary(
+    request: DatasetPathRequest, http_request: Request
+) -> dict[str, object]:
+    _require_local_path_mode(_request_access(http_request))
     return _dashboard_summary_for_path(request.input_path)
 
 
@@ -969,7 +1064,10 @@ def download_scenario_comparison_pdf(request: ManagerScenarioComparisonRequest) 
 
 
 def _run_report(
-    report_id: str, dataset_id: str, selected_event: dict[str, object] | None = None
+    report_id: str,
+    dataset_id: str,
+    selected_event: dict[str, object] | None = None,
+    organization_id: str | None = None,
 ) -> None:
     report = _store().claim_report(report_id)
     if report is None:
@@ -977,7 +1075,12 @@ def _run_report(
     try:
         report["status"] = "running"
         report["progress"] = 20
-        dataset = _dataset_record(dataset_id)
+        access = (
+            AccessContext(deployment_scope="single_tenant_pilot", organization_id=organization_id)
+            if organization_id is not None
+            else DeploymentConfig.from_environment().context()
+        )
+        dataset = _dataset_record(dataset_id, access)
         if dataset is None:
             raise ValueError("فایل داده پیدا نشد؛ آن را دوباره بارگذاری کنید.")
         source = Path(str(dataset["path"]))
@@ -1130,7 +1233,9 @@ def _run_report(
         _save_report(report)
 
 
-def _run_hillstrom_report(report_id: str) -> None:
+def _run_hillstrom_report(
+    report_id: str, organization_id: str | None = None
+) -> None:
     """Run a public randomized-experiment report using the shared durable job store."""
     report = _store().claim_report(report_id)
     if report is None:
@@ -1209,6 +1314,7 @@ def _enqueue_hillstrom_report(
     background_tasks: BackgroundTasks,
     *,
     expected_source_sha256: str | None = None,
+    access: AccessContext | None = None,
 ) -> dict[str, object]:
     if not HILLSTROM_DATASET_PATH.is_file():
         raise HTTPException(
@@ -1222,6 +1328,8 @@ def _enqueue_hillstrom_report(
             detail="فایل benchmark نسبت به گزارش قبلی تغییر کرده؛ برای نسخهٔ فعلی گزارش تازه بسازید.",
         )
     report_id = f"rpt_{uuid4().hex[:16]}"
+    if access is None:
+        access = DeploymentConfig.from_environment().context()
     analysis_configuration = configuration.model_dump(mode="json")
     record: dict[str, object] = {
         "report_id": report_id,
@@ -1239,25 +1347,40 @@ def _enqueue_hillstrom_report(
         "result": None,
         "error": None,
         "created_at": datetime.now(UTC).isoformat(),
+        "organization_id": access.organization_id,
+        "created_by": access.principal_id,
     }
     _save_report(record)
-    background_tasks.add_task(_run_hillstrom_report, report_id)
+    if access.organization_id is None:
+        # Preserve the small direct-call seam used by the local demo tests.
+        background_tasks.add_task(_run_hillstrom_report, report_id)
+    else:
+        background_tasks.add_task(_run_hillstrom_report, report_id, access.organization_id)
     return record
 
 
 @app.post("/v1/experiments/hillstrom/reports", response_model=ReportResponse, status_code=202)
 def create_hillstrom_report(
-    request: HillstromReportCreateRequest, background_tasks: BackgroundTasks
+    request: HillstromReportCreateRequest,
+    background_tasks: BackgroundTasks,
+    http_request: Request,
 ) -> dict[str, object]:
     """Queue a randomized campaign evaluation of the locally available public dataset."""
     try:
         configuration = HillstromAnalysisConfig.model_validate(request.model_dump())
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    return _enqueue_hillstrom_report(configuration, background_tasks)
+    return _enqueue_hillstrom_report(
+        configuration, background_tasks, access=_request_access(http_request)
+    )
 @app.post("/v1/reports", response_model=ReportResponse, status_code=status.HTTP_202_ACCEPTED)
-def create_report(request: ReportCreateRequest, background_tasks: BackgroundTasks) -> dict[str, object]:
-    dataset = _dataset_record(request.dataset_id)
+def create_report(
+    request: ReportCreateRequest,
+    background_tasks: BackgroundTasks,
+    http_request: Request,
+) -> dict[str, object]:
+    access = _request_access(http_request)
+    dataset = _dataset_record(request.dataset_id, access)
     if dataset is None or dataset["status"] != "ready":
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="dataset برای تحلیل آماده نیست.")
     report_id = f"rpt_{uuid4().hex[:16]}"
@@ -1278,30 +1401,48 @@ def create_report(request: ReportCreateRequest, background_tasks: BackgroundTask
         "result": None,
         "error": None,
         "created_at": datetime.now(UTC).isoformat(),
+        "organization_id": access.organization_id,
+        "created_by": access.principal_id,
     }
     _save_report(record)
-    background_tasks.add_task(_run_report, report_id, request.dataset_id, selected_event)
+    background_tasks.add_task(
+        _run_report,
+        report_id,
+        request.dataset_id,
+        selected_event,
+        access.organization_id,
+    )
     return record
 
 
 @app.get("/v1/reports/{report_id}", response_model=ReportResponse)
-def get_report(report_id: str) -> dict[str, object]:
-    report = _report_record(report_id)
+def get_report(report_id: str, request: Request) -> dict[str, object]:
+    report = _report_record(report_id, _request_access(request))
     if report is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="گزارش پیدا نشد.")
     return report
 
 
 @app.get("/v1/reports", response_model=ReportListResponse)
-def list_reports(limit: int = Query(default=50, ge=1, le=100)) -> dict[str, object]:
-    records = _store().list("report", limit)
+def list_reports(
+    request: Request, limit: int = Query(default=50, ge=1, le=100)
+) -> dict[str, object]:
+    access = _request_access(request)
+    records = (
+        _store().list("report", limit)
+        if access.deployment_scope == "local_demo_only"
+        else _store().list_scoped("report", str(access.organization_id), limit)
+    )
     allowed = {"report_id", "analysis_type", "status", "created_at"}
     return {"reports": [{key: record[key] for key in allowed if key in record} for record in records]}
 
 
 @app.post("/v1/reports/{report_id}/retry", response_model=ReportResponse, status_code=202)
-def retry_report(report_id: str, background_tasks: BackgroundTasks) -> dict[str, object]:
-    previous = _report_record(report_id)
+def retry_report(
+    report_id: str, background_tasks: BackgroundTasks, request: Request
+) -> dict[str, object]:
+    access = _request_access(request)
+    previous = _report_record(report_id, access)
     if previous is None:
         raise HTTPException(status_code=404, detail="گزارش پیدا نشد.")
     if previous["status"] != "failed":
@@ -1318,15 +1459,22 @@ def retry_report(report_id: str, background_tasks: BackgroundTasks) -> dict[str,
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="تنظیمات گزارش قبلی معتبر نیست؛ گزارش تازه‌ای بسازید.") from exc
         return _enqueue_hillstrom_report(
-            configuration, background_tasks, expected_source_sha256=expected_sha256
+            configuration,
+            background_tasks,
+            expected_source_sha256=expected_sha256,
+            access=access,
         )
     event = previous.get("selected_event") or {}
-    return create_report(ReportCreateRequest(dataset_id=str(previous["dataset_id"]), **event), background_tasks)
+    return create_report(
+        ReportCreateRequest(dataset_id=str(previous["dataset_id"]), **event),
+        background_tasks,
+        request,
+    )
 
 
 @app.get("/v1/reports/{report_id}/pdf")
-def download_report_pdf(report_id: str) -> FileResponse:
-    report = _report_record(report_id)
+def download_report_pdf(report_id: str, request: Request) -> FileResponse:
+    report = _report_record(report_id, _request_access(request))
     if report is None or report["status"] != "ready":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="گزارش هنوز آماده نیست.")
     is_experiment = report.get("analysis_type") == "randomized_experiment"
